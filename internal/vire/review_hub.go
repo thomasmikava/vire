@@ -1,0 +1,574 @@
+package vire
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/gofrs/flock"
+)
+
+const reviewHost = "127.0.0.1:41851"
+
+type reviewHub struct{ dir string }
+
+type reviewRegistration struct {
+	Root   string `json:"root"`
+	Branch string `json:"branch"`
+}
+
+type reviewLink struct {
+	Branch string `json:"branch"`
+	Path   string `json:"path"`
+}
+
+type repositoryReviews struct {
+	ID      string       `json:"id"`
+	Name    string       `json:"name"`
+	Reviews []reviewLink `json:"reviews"`
+}
+
+func localReviewHub() (reviewHub, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return reviewHub{}, err
+	}
+	return reviewHub{dir: filepath.Join(dir, "vire")}, nil
+}
+
+func reviewRouteID(s store) string {
+	return digest([]byte(filepath.Clean(s.repo.root) + "\x00" + s.branch))
+}
+
+func (h reviewHub) registration(id string) string {
+	return filepath.Join(h.dir, "reviews", id+".json")
+}
+
+func (h reviewHub) register(s store) (string, error) {
+	if _, err := os.Stat(filepath.Join(s.dir, "review.json")); err != nil {
+		return "", fmt.Errorf("open review: %w", err)
+	}
+	id := reviewRouteID(s)
+	err := writeJSON(h.registration(id), reviewRegistration{Root: s.repo.root, Branch: s.branch})
+	return id, err
+}
+
+func (h reviewHub) unregister(s store) error {
+	if err := h.disconnectAgent(s); err != nil {
+		return err
+	}
+	err := os.Remove(h.registration(reviewRouteID(s)))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func (h reviewHub) cleanReview(ctx context.Context, s store) error {
+	return h.cleanReviews(ctx, []store{s})
+}
+
+func (h reviewHub) cleanReviews(ctx context.Context, reviews []store) error {
+	for _, s := range reviews {
+		if err := os.MkdirAll(filepath.Dir(s.dir), 0700); err != nil {
+			return err
+		}
+		draft := s
+		draft.dir += ".draft"
+		for _, lock := range []*flock.Flock{s.lockFile("capture"), s.lockFile("page"), s.lockFile("write"), draft.lockFile("write")} {
+			defer lock.Close()
+			if _, err := lock.TryLockContext(ctx, 30*time.Millisecond); err != nil {
+				return err
+			}
+		}
+	}
+	for _, s := range reviews {
+		if err := stopLegacyReview(s); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for _, s := range reviews {
+		for _, dir := range []string{s.dir + ".draft", s.dir} {
+			if err := os.RemoveAll(dir); err != nil {
+				return err
+			}
+		}
+		if err := h.unregister(s); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h reviewHub) registeredReview(id string) (store, error) {
+	if !hexID(id, 64) {
+		return store{}, errors.New("invalid review ID")
+	}
+	file, err := os.Open(h.registration(id))
+	if err != nil {
+		return store{}, err
+	}
+	defer file.Close()
+	var entry reviewRegistration
+	if err := decode(file, &entry); err != nil || !filepath.IsAbs(entry.Root) || entry.Branch == "" {
+		return store{}, errors.New("invalid review registration")
+	}
+	s := newStore(repository{root: entry.Root}, entry.Branch)
+	if id != reviewRouteID(s) {
+		return store{}, errors.New("review registration does not match the ID")
+	}
+	return s, nil
+}
+
+func (h reviewHub) lookup(id string) (store, bool) {
+	s, err := h.registeredReview(id)
+	if err != nil {
+		return store{}, false
+	}
+	stat, err := os.Stat(filepath.Join(s.dir, "review.json"))
+	return s, err == nil && stat.Mode().IsRegular()
+}
+
+func (h reviewHub) registeredReviews() ([]store, error) {
+	dir, err := os.ReadDir(filepath.Join(h.dir, "reviews"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	var reviews []store
+	for _, entry := range dir {
+		id, jsonFile := strings.CutSuffix(entry.Name(), ".json")
+		if !jsonFile || entry.IsDir() {
+			continue
+		}
+		if s, err := h.registeredReview(id); err == nil {
+			reviews = append(reviews, s)
+		}
+	}
+	return reviews, nil
+}
+
+func (h reviewHub) catalog(prefix string) ([]repositoryReviews, error) {
+	reviews, err := h.registeredReviews()
+	if err != nil {
+		return nil, err
+	}
+	settings, err := h.savedRepositorySettings()
+	if err != nil {
+		return nil, err
+	}
+	byRoot := make(map[string][]reviewLink)
+	for _, repo := range settings {
+		byRoot[repo.Root] = nil
+	}
+	for _, s := range reviews {
+		if stat, err := os.Stat(filepath.Join(s.dir, "review.json")); err == nil && stat.Mode().IsRegular() {
+			id := reviewRouteID(s)
+			byRoot[s.repo.root] = append(byRoot[s.repo.root], reviewLink{Branch: s.branch, Path: prefix + reviewPath(id)})
+		}
+	}
+	roots := make([]string, 0, len(byRoot))
+	nameCount := make(map[string]int)
+	for root := range byRoot {
+		roots = append(roots, root)
+		nameCount[filepath.Base(root)]++
+	}
+	slices.SortFunc(roots, func(a, b string) int {
+		if order := strings.Compare(filepath.Base(a), filepath.Base(b)); order != 0 {
+			return order
+		}
+		return strings.Compare(a, b)
+	})
+	groups := make([]repositoryReviews, 0, len(roots))
+	for _, root := range roots {
+		reviews := byRoot[root]
+		slices.SortFunc(reviews, func(a, b reviewLink) int { return strings.Compare(a.Branch, b.Branch) })
+		name := filepath.Base(root)
+		if nameCount[name] > 1 {
+			name = filepath.ToSlash(filepath.Join(filepath.Base(filepath.Dir(root)), name))
+		}
+		groups = append(groups, repositoryReviews{ID: repositoryID(root), Name: name, Reviews: nonNil(reviews)})
+	}
+	return groups, nil
+}
+
+func reviewPath(id string) string { return "review/" + id + "/" }
+
+func hexID(value string, length int) bool {
+	if len(value) != length {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func openReview(ctx context.Context, s store, noOpen bool, out io.Writer) error {
+	lock, err := s.lock("page")
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	hub, err := localReviewHub()
+	if err != nil {
+		return err
+	}
+	id, err := hub.register(s)
+	if err != nil {
+		return err
+	}
+	base, err := hub.ensureServing(ctx)
+	if err != nil {
+		return err
+	}
+	if err := stopLegacyReview(s); err != nil {
+		return err
+	}
+	return openReviewURL(base+reviewPath(id), noOpen, out)
+}
+
+func openReviewURL(address string, noOpen bool, out io.Writer) error {
+	if _, err := fmt.Fprintln(out, address); err != nil || noOpen {
+		return err
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", address)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", address)
+	default:
+		cmd = exec.Command("xdg-open", address)
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("open the URL above in your browser: %w", err)
+	}
+	go cmd.Wait()
+	return nil
+}
+
+func (h reviewHub) readKey() (string, error) {
+	data, err := os.ReadFile(filepath.Join(h.dir, "page.key"))
+	if err != nil {
+		return "", err
+	}
+	key := strings.TrimSpace(string(data))
+	if !hexID(key, 36) {
+		return "", errors.New("invalid local review server key")
+	}
+	return key, nil
+}
+
+func (h reviewHub) ensureServing(ctx context.Context) (string, error) {
+	address := func(key string) string { return "http://" + reviewHost + "/" + key + "/" }
+	if key, err := h.readKey(); err == nil && pageVersionAt(ctx, address(key)) == pageVersion {
+		return address(key), nil
+	}
+	if err := os.MkdirAll(h.dir, 0700); err != nil {
+		return "", err
+	}
+
+	// Only starting or replacing the shared process requires this lock.
+	lock := flock.New(filepath.Join(h.dir, "page.lock"))
+	locked, err := lock.TryLockContext(ctx, 30*time.Millisecond)
+	if err != nil {
+		return "", err
+	}
+	if !locked {
+		return "", ctx.Err()
+	}
+	defer lock.Close()
+	key, err := h.readKey()
+	if errors.Is(err, os.ErrNotExist) {
+		key = token()
+		err = writeAtomic(filepath.Join(h.dir, "page.key"), []byte(key+"\n"))
+	}
+	if err != nil {
+		return "", err
+	}
+	base := address(key)
+	version := pageVersionAt(ctx, base)
+	if version == pageVersion {
+		return base, nil
+	}
+	if version != "" {
+		if err := postPageStop(ctx, base); err != nil {
+			return "", err
+		}
+	}
+	logPath := filepath.Join(h.dir, "page.log")
+	if err := h.start(ctx, base, logPath); err != nil {
+		return "", fmt.Errorf("start the local review server at %s (log: %s): %w", reviewHost, logPath, err)
+	}
+	return base, nil
+}
+
+func (h reviewHub) start(ctx context.Context, address, logPath string) error {
+	program, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(program, "_serve", h.dir)
+	configureProcess(cmd, true)
+	log, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		return err
+	}
+	cmd.Stdout, cmd.Stderr = log, log
+	err = cmd.Start()
+	log.Close()
+	if err != nil {
+		return err
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+
+	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tick := time.NewTicker(30 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		if pageVersionAt(startup, address) == pageVersion {
+			return nil
+		}
+		select {
+		case err := <-exited:
+			return fmt.Errorf("server exited during startup: %v", err)
+		case <-startup.Done():
+			_ = cmd.Process.Kill()
+			return startup.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func pageVersionAt(ctx context.Context, address string) string {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address+"health", nil)
+	if err != nil {
+		return ""
+	}
+	c := http.Client{Timeout: 250 * time.Millisecond, CheckRedirect: rejectPageRedirect}
+	resp, err := c.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return ""
+	}
+	return resp.Header.Get("X-Vire-Page-Version")
+}
+
+func rejectPageRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+func postPageStop(ctx context.Context, address string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, address+"stop", nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", "http://"+req.URL.Host)
+	c := http.Client{Timeout: time.Second, CheckRedirect: rejectPageRedirect}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		return errors.New("review page could not be stopped")
+	}
+	return nil
+}
+
+func stopLegacyReview(s store) error {
+	path := filepath.Join(s.dir, "page.address")
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	u, err := url.Parse(strings.TrimSpace(string(data)))
+	if err == nil && u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != "" &&
+		hexID(strings.Trim(u.Path, "/"), 36) && u.User == nil && u.RawQuery == "" && u.Fragment == "" && strings.HasSuffix(u.Path, "/") {
+		if pageVersionAt(context.Background(), u.String()) != "" {
+			if err := postPageStop(context.Background(), u.String()); err != nil {
+				return err
+			}
+		}
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (h reviewHub) serve(ctx context.Context) error {
+	key, err := h.readKey()
+	if err != nil {
+		return err
+	}
+	// A replaced server may still be releasing the socket after acknowledging stop.
+	listenCtx, stopListening := context.WithTimeout(ctx, 2*time.Second)
+	defer stopListening()
+	var listener net.Listener
+	for {
+		listener, err = net.Listen("tcp4", reviewHost)
+		if err == nil {
+			break
+		}
+		select {
+		case <-listenCtx.Done():
+			return err
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	server := http.Server{Handler: h.handler(reviewHost, key, cancel), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second}
+	wakesStopped := make(chan struct{})
+	go func() {
+		defer close(wakesStopped)
+		h.watchAgentConnections(ctx)
+	}()
+	stopped := make(chan struct{})
+	go func() {
+		<-ctx.Done()
+		shutdown, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stop()
+		_ = server.Shutdown(shutdown)
+		close(stopped)
+	}()
+	err = server.Serve(listener)
+	cancel()
+	<-stopped
+	<-wakesStopped
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
+}
+
+func publicPageAsset(path string) (string, bool) {
+	if review, ok := strings.CutPrefix(path, "/review/"); ok {
+		id, resource, slash := strings.Cut(review, "/")
+		if !slash || !hexID(id, 64) {
+			return "", false
+		}
+		path = "/" + resource
+	}
+	switch path {
+	case "/", "/app.js", "/style.css", "/code-review.js", "/" + reviewFontAsset, "/" + reviewSyntaxAsset:
+		return path[1:], true
+	default:
+		return "", false
+	}
+}
+
+func (h reviewHub) handler(host, key string, stop func()) http.Handler {
+	origin := "http://" + host
+	prefix := "/" + key + "/"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, allowed := strings.CutPrefix(r.URL.Path, prefix)
+		// The page can recover the review key from browser storage.
+		if !allowed && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+			path, allowed = publicPageAsset(path)
+		}
+		if r.Host != host || !allowed {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+		if resource, ok := strings.CutPrefix(path, "repository/"); ok {
+			h.serveRepository(w, r, resource, origin)
+			return
+		}
+		if review, ok := strings.CutPrefix(path, "review/"); ok {
+			id, resource, slash := strings.Cut(review, "/")
+			if slash && resource == "delete" && r.Method == http.MethodPost {
+				h.serveReviewDeletion(w, r, id, origin)
+				return
+			}
+			s, found := h.lookup(id)
+			if !found || !slash {
+				http.NotFound(w, r)
+				return
+			}
+			h.serveReview(w, r, s, resource, origin)
+			return
+		}
+		if r.Method == http.MethodPost && path == "stop" {
+			if acceptPagePost(w, r, origin) {
+				w.WriteHeader(http.StatusNoContent)
+				stop()
+			}
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.Error(w, "Method rejected", http.StatusMethodNotAllowed)
+			return
+		}
+		switch path {
+		case "health":
+			w.Header().Set("X-Vire-Page-Version", pageVersion)
+			w.WriteHeader(http.StatusNoContent)
+		case "reviews":
+			groups, err := h.catalog(prefix)
+			if err != nil {
+				http.Error(w, "The review list is unavailable", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(groups)
+		case "", "app.js", "style.css", "code-review.js", reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense:
+			servePageAsset(w, r, path)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+func (h reviewHub) serveReviewDeletion(w http.ResponseWriter, r *http.Request, id, origin string) {
+	if !acceptPagePost(w, r, origin) {
+		return
+	}
+	s, err := h.registeredReview(id)
+	if errors.Is(err, os.ErrNotExist) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if err != nil {
+		http.Error(w, "Vire could not find the saved review.", http.StatusBadRequest)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := h.cleanReview(ctx, s); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			http.Error(w, "This review is busy. Try again when the current operation finishes.", http.StatusConflict)
+		} else {
+			http.Error(w, "Vire could not delete this review.", http.StatusInternalServerError)
+		}
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

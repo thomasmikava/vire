@@ -28,6 +28,8 @@ def init(dst, kind, branches, vire):
     git(dst, "config", "user.email", "fixtures@example.invalid")
     git(dst, "config", "commit.gpgsign", "false")
     git(dst, "config", "core.hooksPath", os.devnull)
+    for directory in (".agents", ".claude"):
+        (dst / directory).mkdir(exist_ok=True)
     run(dst, vire, "init")
     git(dst, "add", ".")
     git(dst, "commit", "-m", "Add the fixture base")

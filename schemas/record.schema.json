@@ -16,6 +16,15 @@
     "summaryStatus": {
       "type": "string"
     },
+    "headline": {
+      "type": "string"
+    },
+    "journeys": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Journey"
+      }
+    },
     "ticket": {
       "$ref": "#/$defs/Ticket"
     },
@@ -403,6 +412,148 @@
       },
       "required": [
         "found"
+      ]
+    },
+    "Journey": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "role": {
+          "type": "string"
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 40,
+          "items": {
+            "$ref": "#/$defs/JourneyStep"
+          }
+        },
+        "moves": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Move"
+          }
+        },
+        "effects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Effect"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "steps"
+      ]
+    },
+    "JourneyStep": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {
+          "type": "string"
+        },
+        "shots": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}#[1-9][0-9]*$"
+          }
+        },
+        "cards": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$"
+          }
+        },
+        "new": {
+          "type": "boolean"
+        },
+        "journey": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$"
+        }
+      },
+      "required": [
+        "id",
+        "title"
+      ]
+    },
+    "Move": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$"
+        },
+        "to": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "main": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "from",
+        "to",
+        "label"
+      ]
+    },
+    "Effect": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "step": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "api",
+            "data",
+            "message",
+            "other"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "card": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$"
+        }
+      },
+      "required": [
+        "step",
+        "kind",
+        "label"
       ]
     }
   }

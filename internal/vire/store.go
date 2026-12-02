@@ -47,6 +47,7 @@ type Config struct {
 	Roles     map[string]Role     `json:"roles,omitempty"`
 	Viewports map[string]Viewport `json:"viewports,omitempty"`
 	Locales   []string            `json:"locales,omitempty"`
+	WebFonts  []string            `json:"webFonts,omitempty"`
 	Masks     []string            `json:"masks,omitempty"`
 	Redact    []string            `json:"redact,omitempty"`
 	PassEnv   []string            `json:"passEnv,omitempty"`
@@ -129,8 +130,16 @@ func (s store) lock(name string) (*flock.Flock, error) {
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
-	f := flock.New(filepath.Join(root, filepath.Base(s.dir)+"."+name+".lock"))
-	return f, f.Lock()
+	f := s.lockFile(name)
+	if err := f.Lock(); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func (s store) lockFile(name string) *flock.Flock {
+	return flock.New(filepath.Join(filepath.Dir(s.dir), filepath.Base(s.dir)+"."+name+".lock"))
 }
 
 func (s store) read() (Review, error) {

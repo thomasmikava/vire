@@ -59,6 +59,14 @@
         "type": "string"
       }
     },
+    "webFonts": {
+      "description": "Required web fonts in CSS font shorthand, such as 400 16px Montserrat. An unavailable font makes browser capture fail.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "masks": {
       "type": "array",
       "items": {

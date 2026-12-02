@@ -72,6 +72,41 @@ type Flow struct {
 	Edges []Edge `json:"edges"`
 }
 
+type JourneyStep struct {
+	ID      string   `json:"id"`
+	Title   string   `json:"title"`
+	Note    string   `json:"note,omitempty"`
+	Shots   []string `json:"shots,omitempty"`
+	Cards   []string `json:"cards,omitempty"`
+	New     bool     `json:"new,omitempty"`
+	Journey string   `json:"journey,omitempty"`
+}
+
+type Move struct {
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Label string `json:"label"`
+	Main  bool   `json:"main,omitempty"`
+}
+
+type Effect struct {
+	Step  string `json:"step"`
+	Kind  string `json:"kind"`
+	Label string `json:"label"`
+	Card  string `json:"card,omitempty"`
+}
+
+// Journey is the behavior flow an agent records for the Summary screen:
+// states a user moves through, with the happy path marked as main moves.
+type Journey struct {
+	ID      string        `json:"id"`
+	Title   string        `json:"title"`
+	Role    string        `json:"role,omitempty"`
+	Steps   []JourneyStep `json:"steps"`
+	Moves   []Move        `json:"moves"`
+	Effects []Effect      `json:"effects,omitempty"`
+}
+
 type Finding struct {
 	Key     string   `json:"key"`
 	Surface string   `json:"surface,omitempty"`
@@ -146,15 +181,22 @@ type Rect struct {
 }
 
 type Feedback struct {
-	ID        string `json:"id"`
-	Card      string `json:"card"`
-	CardTitle string `json:"cardTitle"`
-	Revision  int    `json:"revision"`
-	Action    string `json:"action"`
-	Text      string `json:"text,omitempty"`
-	Image     string `json:"image,omitempty"`
-	Box       *Rect  `json:"box,omitempty"`
-	Created   string `json:"created"`
+	ID        string          `json:"id"`
+	Card      string          `json:"card"`
+	CardTitle string          `json:"cardTitle"`
+	Revision  int             `json:"revision"`
+	Action    string          `json:"action"`
+	Text      string          `json:"text,omitempty"`
+	Image     string          `json:"image,omitempty"`
+	Box       *Rect           `json:"box,omitempty"`
+	Created   string          `json:"created"`
+	Commits   *Commits        `json:"commits,omitempty"`
+	Answer    *QuestionAnswer `json:"answer,omitempty"`
+}
+
+type QuestionAnswer struct {
+	Text    string `json:"text"`
+	Created string `json:"created"`
 }
 
 type Commits struct {
@@ -171,9 +213,11 @@ type Review struct {
 	Round              int               `json:"round"`
 	ReviewedRound      int               `json:"reviewedRound"`
 	Ticket             Ticket            `json:"ticket"`
+	Headline           string            `json:"headline,omitempty"`
 	Summary            string            `json:"summary"`
 	SummaryStatus      string            `json:"summaryStatus"`
 	Cards              []Card            `json:"cards"`
+	Journeys           []Journey         `json:"journeys,omitempty"`
 	Flows              []Flow            `json:"flows"`
 	Scenarios          []Scenario        `json:"scenarios"`
 	Evidence           []Evidence        `json:"evidence"`
@@ -193,8 +237,10 @@ type Review struct {
 
 type Input struct {
 	Removed            []string          `json:"removed,omitempty"`
+	Headline           *string           `json:"headline,omitempty"`
 	Summary            *string           `json:"summary,omitempty"`
 	SummaryStatus      string            `json:"summaryStatus,omitempty"`
+	Journeys           *[]Journey        `json:"journeys,omitempty"`
 	Ticket             *Ticket           `json:"ticket,omitempty"`
 	Cards              []Card            `json:"cards,omitempty"`
 	Scenarios          []Scenario        `json:"scenarios,omitempty"`

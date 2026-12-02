@@ -2,21 +2,18 @@ package vire
 
 import (
 	"bytes"
-	"context"
 	"crypto/rand"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -24,6 +21,24 @@ import (
 
 //go:embed ui
 var webAssets embed.FS
+
+const reviewFontAsset = "atkinson-hyperlegible-next.woff2"
+const reviewFontLicense = "atkinson-hyperlegible-next-OFL.txt"
+const reviewSyntaxAsset = "syntax.js"
+const reviewSyntaxLicense = "syntax-LICENSE.txt"
+
+// Include the local server API version as well as the assets, so reopening a
+// review replaces a previously running server with an incompatible API.
+var pageAssets = []string{"index.html", "app.js", "style.css", "code-review.js", reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense}
+
+var pageVersion = func() string {
+	data := []byte("review-hub-2")
+	for _, name := range pageAssets {
+		asset, _ := webAssets.ReadFile("ui/" + name)
+		data = append(data, asset...)
+	}
+	return digest(data)
+}()
 
 func token() string {
 	var data [18]byte
@@ -33,243 +48,128 @@ func token() string {
 	return hex.EncodeToString(data[:])
 }
 
-func openReview(ctx context.Context, s store, noOpen bool, out io.Writer) error {
-	lock, err := s.lock("page")
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	address := readAddress(s)
-	if !serverAlive(address) {
-		program, err := os.Executable()
-		if err != nil {
-			return err
+func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, path, origin string) {
+	if r.Method == http.MethodPost {
+		if !acceptPagePost(w, r, origin) {
+			return
 		}
-		secret := token()
-		cmd := exec.Command(program, "_serve", s.repo.root, s.branch, secret)
-		configureProcess(cmd, true)
-		log, err := os.OpenFile(filepath.Join(s.dir, "page.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
-		if err != nil {
-			return err
-		}
-		cmd.Stdout, cmd.Stderr = log, log
-		err = cmd.Start()
-		log.Close()
-		if err != nil {
-			return err
-		}
-		defer cmd.Process.Release()
-		for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
-			address = readAddress(s)
-			if strings.HasSuffix(address, "/"+secret+"/") && serverAlive(address) {
-				break
+		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+		switch path {
+		case "feedback":
+			var f Feedback
+			if err := decode(r.Body, &f); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
 			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(30 * time.Millisecond):
+			err := addFeedback(s, &f)
+			if err != nil {
+				http.Error(w, err.Error(), 400)
+				return
 			}
-		}
-		if !strings.HasSuffix(address, "/"+secret+"/") || !serverAlive(address) {
-			return errors.New("review page did not start; see page.log in the review folder")
-		}
-	}
-	fmt.Fprintln(out, address)
-	if noOpen {
-		return nil
-	}
-	var cmd *exec.Cmd
-	switch runtime.GOOS {
-	case "darwin":
-		cmd = exec.Command("open", address)
-	case "windows":
-		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", address)
-	default:
-		cmd = exec.Command("xdg-open", address)
-	}
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("open the URL above in your browser: %w", err)
-	}
-	go cmd.Wait()
-	return nil
-}
-
-func readAddress(s store) string {
-	data, _ := os.ReadFile(filepath.Join(s.dir, "page.address"))
-	return strings.TrimSpace(string(data))
-}
-
-func serverAlive(address string) bool {
-	if !strings.HasPrefix(address, "http://127.0.0.1:") {
-		return false
-	}
-	c := http.Client{Timeout: 180 * time.Millisecond}
-	resp, err := c.Get(address + "health")
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-	return resp.StatusCode == http.StatusNoContent
-}
-
-func stopReview(s store) error {
-	address := readAddress(s)
-	if !serverAlive(address) {
-		return nil
-	}
-	req, err := http.NewRequest(http.MethodPost, address+"stop", nil)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", strings.SplitN(address, "/", 4)[0]+"//"+strings.SplitN(address, "/", 4)[2])
-	c := http.Client{Timeout: time.Second}
-	resp, err := c.Do(req)
-	if err != nil {
-		return err
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusNoContent {
-		return errors.New("review page could not be stopped")
-	}
-	return nil
-}
-
-func serve(ctx context.Context, root, branch, secret string) error {
-	s := newStore(repository{root: root}, branch)
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	listener, err := net.Listen("tcp4", "127.0.0.1:0")
-	if err != nil {
-		return err
-	}
-	origin := "http://" + listener.Addr().String()
-	prefix := "/" + secret + "/"
-	addressFile := filepath.Join(s.dir, "page.address")
-	if err := writeAtomic(addressFile, []byte(origin+prefix+"\n")); err != nil {
-		listener.Close()
-		return err
-	}
-	defer func() {
-		if data, err := os.ReadFile(addressFile); err == nil && strings.TrimSpace(string(data)) == origin+prefix {
-			os.Remove(addressFile)
-		}
-	}()
-	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != listener.Addr().String() || !strings.HasPrefix(r.URL.Path, prefix) {
+		case "round":
+			_, err := s.update(func(v *Review) error {
+				if v.Round == 0 {
+					return errors.New("review is gone")
+				}
+				v.ReviewedRound = v.Round
+				return nil
+			})
+			if err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+		case "approve":
+			var p struct {
+				ID string `json:"id"`
+			}
+			if err := decode(r.Body, &p); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			if err := approvePlan(s, p.ID); err != nil {
+				http.Error(w, err.Error(), 409)
+				return
+			}
+		default:
 			http.NotFound(w, r)
 			return
 		}
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
-		path := strings.TrimPrefix(r.URL.Path, prefix)
-		if r.Method == http.MethodPost {
-			if r.Header.Get("Origin") != origin || r.Header.Get("Content-Type") != "application/json" {
-				http.Error(w, "Origin or content type rejected", http.StatusForbidden)
-				return
-			}
-			r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-			switch path {
-			case "feedback":
-				var f Feedback
-				if err := decode(r.Body, &f); err != nil {
-					http.Error(w, err.Error(), 400)
-					return
-				}
-				err := addFeedback(s, &f)
-				if err != nil {
-					http.Error(w, err.Error(), 400)
-					return
-				}
-			case "round":
-				_, err := s.update(func(v *Review) error { v.ReviewedRound = v.Round; return nil })
-				if err != nil {
-					http.Error(w, err.Error(), 500)
-					return
-				}
-			case "approve":
-				var p struct {
-					ID string `json:"id"`
-				}
-				if err := decode(r.Body, &p); err != nil {
-					http.Error(w, err.Error(), 400)
-					return
-				}
-				if err := approvePlan(s, p.ID); err != nil {
-					http.Error(w, err.Error(), 409)
-					return
-				}
-			case "stop":
-				defer cancel()
-			default:
-				http.NotFound(w, r)
-				return
-			}
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			http.Error(w, "Method rejected", 405)
-			return
-		}
-		switch path {
-		case "health":
-			w.WriteHeader(http.StatusNoContent)
-		case "api":
-			w.Header().Set("Cache-Control", "no-store")
-			data, err := os.ReadFile(filepath.Join(s.dir, "review.json"))
-			if err != nil {
-				http.Error(w, "Review is gone", 404)
-				return
-			}
-			etag := `"` + digest(data) + `"`
-			w.Header().Set("ETag", etag)
-			if r.Header.Get("If-None-Match") == etag {
-				w.WriteHeader(304)
-				return
-			}
-			w.Header().Set("Content-Type", "application/json")
-			w.Write(data)
-		case "plan":
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Content-Type", "application/json")
-			p, _ := readPlan(s)
-			if p.ID != "" {
-				p.Approved = approved(s, p.ID)
-			}
-			_ = encode(w, p)
-		case "", "app.js", "style.css":
-			if path == "" {
-				path = "index.html"
-			}
-			file, err := webAssets.ReadFile("ui/" + path)
-			if err != nil {
-				http.NotFound(w, r)
-				return
-			}
-			http.ServeContent(w, r, path, time.Time{}, bytes.NewReader(file))
-		default:
-			if !strings.HasPrefix(path, "images/") || !safeRelative(path) || strings.Count(path, "/") != 1 || !imageName(strings.TrimPrefix(path, "images/")) {
-				http.NotFound(w, r)
-				return
-			}
-			w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-			http.ServeFile(w, r, filepath.Join(s.dir, filepath.FromSlash(path)))
-		}
-	})
-	server := http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 20 * time.Second}
-	go func() {
-		<-ctx.Done()
-		shutdown, stop := context.WithTimeout(context.Background(), 2*time.Second)
-		defer stop()
-		_ = server.Shutdown(shutdown)
-	}()
-	err = server.Serve(listener)
-	if errors.Is(err, http.ErrServerClosed) {
-		return nil
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
-	return err
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		http.Error(w, "Method rejected", 405)
+		return
+	}
+	switch path {
+	case "agent":
+		presence, err := h.reviewAgentPresence(s)
+		if err != nil {
+			http.Error(w, "The review inbox is unavailable", 500)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(presence)
+	case "api":
+		w.Header().Set("Cache-Control", "no-store")
+		data, err := os.ReadFile(filepath.Join(s.dir, "review.json"))
+		if err != nil {
+			http.Error(w, "Review is gone", 404)
+			return
+		}
+		etag := `"` + digest(data) + `"`
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(304)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Write(data)
+	case "plan":
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", "application/json")
+		p, _ := readPlan(s)
+		if p.ID != "" {
+			p.Approved = approved(s, p.ID)
+		}
+		_ = encode(w, p)
+	case "changes":
+		serveSourceDiff(w, r, s)
+	case "", "app.js", "style.css", "code-review.js", reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense:
+		servePageAsset(w, r, path)
+	default:
+		if !strings.HasPrefix(path, "images/") || !safeRelative(path) || strings.Count(path, "/") != 1 || !imageName(strings.TrimPrefix(path, "images/")) {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		http.ServeFile(w, r, filepath.Join(s.dir, filepath.FromSlash(path)))
+	}
+}
+
+func acceptPagePost(w http.ResponseWriter, r *http.Request, origin string) bool {
+	if r.Header.Get("Origin") != origin || r.Header.Get("Content-Type") != "application/json" {
+		http.Error(w, "Origin or content type rejected", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+func servePageAsset(w http.ResponseWriter, r *http.Request, path string) {
+	if path == "" {
+		path = "index.html"
+	}
+	file, err := webAssets.ReadFile("ui/" + path)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if path == reviewFontAsset {
+		w.Header().Set("Content-Type", "font/woff2")
+	}
+	http.ServeContent(w, r, path, time.Time{}, bytes.NewReader(file))
 }
 
 func imageName(name string) bool {
@@ -313,6 +213,11 @@ func addFeedback(s store, f *Feedback) error {
 			}
 		}
 		f.ID, f.CardTitle, f.Created = token(), card.Title, time.Now().UTC().Format(time.RFC3339)
+		f.Commits, f.Answer = nil, nil
+		if f.Action == "question" {
+			commits := r.Commits
+			f.Commits = &commits
+		}
 		r.Feedback = append(r.Feedback, *f)
 		return nil
 	})
@@ -366,6 +271,13 @@ func feedbackMarkdown(r Review) string {
 		if f.Box != nil {
 			fmt.Fprintf(&b, "Selected area (fraction of image): x %.3f, y %.3f, width %.3f, height %.3f\n\n", f.Box.X, f.Box.Y, f.Box.Width, f.Box.Height)
 		}
+		if f.Answer != nil {
+			b.WriteString("**Agent reply**\n\n")
+			for _, line := range strings.Split(f.Answer.Text, "\n") {
+				fmt.Fprintf(&b, "> %s\n", line)
+			}
+			b.WriteByte('\n')
+		}
 	}
 	return b.String()
 }
@@ -384,13 +296,26 @@ func exportReview(s store, dest string, out io.Writer) error {
 	if err := os.Mkdir(dest, 0700); err != nil {
 		return err
 	}
-	for _, name := range []string{"index.html", "app.js", "style.css"} {
+	for _, name := range pageAssets {
+		if name == reviewFontAsset || name == reviewSyntaxAsset || name == reviewSyntaxLicense {
+			continue
+		}
 		data, err := fs.ReadFile(webAssets, "ui/"+name)
 		if err != nil {
 			return err
 		}
-		if name == "index.html" {
+		switch name {
+		case "index.html":
 			data = bytes.Replace(data, []byte("<script defer src=\"app.js\"></script>"), []byte("<script defer src=\"review-data.js\"></script>\n<script defer src=\"app.js\"></script>"), 1)
+		case "style.css":
+			// An export can be opened as a local file, where browsers may block font requests.
+			font, err := webAssets.ReadFile("ui/" + reviewFontAsset)
+			if err != nil {
+				return err
+			}
+			url := `url("` + reviewFontAsset + `")`
+			inline := `url("data:font/woff2;base64,` + base64.StdEncoding.EncodeToString(font) + `")`
+			data = bytes.ReplaceAll(data, []byte(url), []byte(inline))
 		}
 		if err := writeAtomic(filepath.Join(dest, name), data); err != nil {
 			return err

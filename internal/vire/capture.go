@@ -378,6 +378,9 @@ func buildPlan(ctx context.Context, c Config, l LocalConfig, configHash string, 
 	}
 	p.Details["Test accounts"] = strings.Join(accounts, ", ")
 	p.Details["Outside services"] = strings.Join(services, ", ")
+	if len(c.WebFonts) > 0 {
+		p.Details["Required web fonts"] = strings.Join(c.WebFonts, ", ")
+	}
 	p.Details["Runner"] = image + " · " + p.Image
 	p.Details["Checkout"] = "Two disposable Git worktrees. App commands run with project files and test data inside the sandbox."
 	if hasCommand(c.Checkout) {

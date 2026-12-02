@@ -32,7 +32,7 @@ func validateScenario(s Scenario) error {
 		return fmt.Errorf("unknown scenario kind %q", s.Kind)
 	}
 	for _, step := range s.Steps {
-		if !slices.Contains([]string{"click", "fill", "press", "select", "wait", "goto", "shot", "totp", "check"}, step.Action) {
+		if !slices.Contains([]string{"click", "fill", "press", "select", "wait", "scroll", "goto", "shot", "totp", "check"}, step.Action) {
 			return fmt.Errorf("unknown step action %q", step.Action)
 		}
 	}
@@ -54,6 +54,9 @@ func applyRecord(r *Review, in Input, hunks []Hunk, mode string) error {
 		if !validStatus(r.SummaryStatus) || r.SummaryStatus == "verified" {
 			return fmt.Errorf("summary status must be inferred or unverified")
 		}
+	}
+	if in.Headline != nil {
+		r.Headline = strings.TrimSpace(*in.Headline)
 	}
 	if in.Ticket != nil {
 		if in.Ticket.Found && in.Ticket.Reference == "" {
@@ -131,6 +134,12 @@ func applyRecord(r *Review, in Input, hunks []Hunk, mode string) error {
 			return fmt.Errorf("%q is not a stale card", id)
 		}
 		r.Cards[index].Change = "removed"
+	}
+	if in.Journeys != nil {
+		if err := validateJourneys(*in.Journeys, r); err != nil {
+			return err
+		}
+		r.Journeys = *in.Journeys
 	}
 	if len(in.Independent) > 0 || len(in.IndependentHunks) > 0 {
 		if len(in.IndependentHunks) == 0 {

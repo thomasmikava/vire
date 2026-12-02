@@ -434,7 +434,7 @@ func (w *worker) web(s Scenario, state string, value *result) error {
 	}
 	for _, step := range s.Steps {
 		if step.Action == "shot" {
-			if err := w.shot(page, step.Title, value); err != nil {
+			if err := w.shot(page, step.Title, step.Target, value); err != nil {
 				return err
 			}
 		} else if err := w.step(page, step); err != nil {
@@ -442,23 +442,67 @@ func (w *worker) web(s Scenario, state string, value *result) error {
 		}
 	}
 	if len(value.Shots) == 0 {
-		return w.shot(page, s.Title, value)
+		return w.shot(page, s.Title, "", value)
 	}
 	return nil
 }
 
-func (w *worker) shot(page pw.Page, title string, value *result) error {
+func (w *worker) shot(page pw.Page, title, target string, value *result) error {
+	if fonts := w.job.Config.WebFonts; len(fonts) > 0 {
+		if err := requireWebFonts(page, fonts); err != nil {
+			return err
+		}
+	}
 	var masks []pw.Locator
 	for _, selector := range append([]string{`input[type="password"]`, `[data-vire-mask]`}, w.job.Config.Masks...) {
 		masks = append(masks, page.Locator(selector))
 	}
-	// The driver waits for fonts before capturing. Fixed viewports make the pixel comparison spatially stable.
-	png, err := page.Screenshot(pw.PageScreenshotOptions{Animations: pw.ScreenshotAnimationsDisabled, Mask: masks,
-		MaskColor: pw.String("#b3bbb7"), Caret: pw.ScreenshotCaretHide, Timeout: pw.Float(10000)})
+	var png []byte
+	var err error
+	if target == "" {
+		png, err = page.Screenshot(pw.PageScreenshotOptions{
+			Animations: pw.ScreenshotAnimationsDisabled, Mask: masks,
+			MaskColor: pw.String("#b3bbb7"), Caret: pw.ScreenshotCaretHide, Timeout: pw.Float(10000),
+		})
+	} else {
+		png, err = page.Locator(target).Screenshot(pw.LocatorScreenshotOptions{
+			Animations: pw.ScreenshotAnimationsDisabled, Mask: masks,
+			MaskColor: pw.String("#b3bbb7"), Caret: pw.ScreenshotCaretHide, Timeout: pw.Float(10000),
+		})
+	}
 	if err != nil {
 		return err
 	}
 	value.Shots = append(value.Shots, artifact{title, png})
+	return nil
+}
+
+func requireWebFonts(page pw.Page, fonts []string) error {
+	// A browser can report that it can render a string even when it uses a
+	// fallback. FontFaceSet.load must return a loaded web face for each entry.
+	_, err := page.Evaluate(`async (fonts) => {
+		await Promise.all(fonts.map(async (font) => {
+			let timer;
+			try {
+				const faces = await Promise.race([
+					document.fonts.load(font),
+					new Promise((_, reject) => {
+						timer = setTimeout(() => reject(new Error("load timed out")), 5000);
+					}),
+				]);
+				if (!faces.length || faces.some(face => face.status !== "loaded")) {
+					throw new Error("no matching web font loaded");
+				}
+			} catch (error) {
+				throw new Error(font + ": " + error.message);
+			} finally {
+				clearTimeout(timer);
+			}
+		}));
+	}`, fonts)
+	if err != nil {
+		return fmt.Errorf("required web font failed: %w", err)
+	}
 	return nil
 }
 
@@ -513,6 +557,8 @@ func (w *worker) step(page pw.Page, step Step) error {
 		return err
 	case "wait":
 		return locator.First().WaitFor(pw.LocatorWaitForOptions{State: pw.WaitForSelectorStateVisible})
+	case "scroll":
+		return locator.First().ScrollIntoViewIfNeeded()
 	default:
 		return fmt.Errorf("unknown step %q", step.Action)
 	}

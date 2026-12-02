@@ -4,31 +4,42 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Vire · Behavior review</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'%3E%3Crect x='2' y='2' width='44' height='44' rx='11' fill='%23FFD84D'/%3E%3Cpath d='M11.5 25.5 19.5 34.5 33.5 16.5' fill='none' stroke='%23141412' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='11.5' cy='25.5' r='3.5' fill='%23141412'/%3E%3Ccircle cx='19.5' cy='34.5' r='3.5' fill='%23141412'/%3E%3Ccircle cx='33.5' cy='16.5' r='5' fill='%23FFD84D' stroke='%23141412' stroke-width='3'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
+  <script defer src="code-review.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
-  <a class="skip" href="#main">Skip to review</a>
-  <header class="top">
-    <strong class="wordmark"><span aria-hidden="true">◈</span> Vire</strong>
-    <div id="branch" class="branch"></div>
-    <div class="top-actions" id="round-actions"></div>
-  </header>
-  <main id="main">
-    <div id="loading" role="status">Opening review…</div>
-    <section class="summary" id="summary" hidden></section>
-    <section id="plan" class="plan" hidden></section>
-    <div class="workspace" id="workspace" hidden>
-      <aside class="navigation" aria-label="Review navigation" id="navigation"></aside>
-      <div class="content">
-        <section id="behavior-map" class="map" aria-labelledby="map-title"></section>
-        <section id="independent"></section>
-        <div id="cards"></div>
-        <section id="sweep"></section>
-      </div>
+  <a class="skip" href="#content">Skip to review</a>
+  <div class="shell">
+    <header class="top">
+      <a id="brand" class="brand">
+        <svg width="22" height="22" viewBox="0 0 48 48" aria-hidden="true"><rect x="2" y="2" width="44" height="44" rx="11" fill="#FFD84D"></rect><path d="M11.5 25.5 19.5 34.5 33.5 16.5" fill="none" stroke="#141412" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"></path><circle cx="11.5" cy="25.5" r="3.5" fill="#141412"></circle><circle cx="19.5" cy="34.5" r="3.5" fill="#141412"></circle><circle cx="33.5" cy="16.5" r="5" fill="#FFD84D" stroke="#141412" stroke-width="3"></circle></svg>
+        <span>Vire</span>
+      </a>
+      <span class="divider" aria-hidden="true"></span>
+      <span id="branch" class="branch"></span>
+      <div class="grow"></div>
+      <div id="top-actions" class="progress"></div>
+      <button id="theme-toggle" class="btn icon theme-toggle" type="button" aria-label="Switch to light mode" hidden></button>
+    </header>
+    <div class="cols">
+      <nav id="rail" class="rail scroll" aria-label="Changes"></nav>
+      <main id="main" class="main scroll">
+        <div id="content" class="pad" tabindex="-1">
+          <div id="loading" class="loading" role="status">Opening review…</div>
+        </div>
+        <div id="dock" class="dock" hidden></div>
+      </main>
     </div>
-  </main>
-  <dialog id="dialog"></dialog>
-  <div id="toast" role="status" aria-live="polite"></div>
+  </div>
+  <dialog id="dialog" class="marked-dialog" aria-labelledby="marked-area-title"></dialog>
+  <dialog id="reviews-dialog" class="reviews-dialog" aria-labelledby="reviews-title">
+    <header class="dialog-header reviews-header"><h2 id="reviews-title">Reviews</h2></header>
+    <div id="review-switch-list" class="review-library"></div>
+  </dialog>
+  <dialog id="screenshot-dialog" class="screenshot-dialog" aria-labelledby="screenshot-title"></dialog>
+  <dialog id="item-code-dialog" class="item-code-dialog" aria-labelledby="item-code-title"></dialog>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
 </body>
 </html>

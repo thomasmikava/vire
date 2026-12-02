@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -17,12 +18,24 @@ import (
 var skills embed.FS
 
 func initProject(repo repository, out io.Writer) error {
+	var installed []string
 	for _, destination := range []string{".agents", ".claude"} {
-		err := fs.WalkDir(skills, "skills", func(path string, d fs.DirEntry, err error) error {
+		root := filepath.Join(repo.root, destination)
+		info, err := os.Stat(root)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			continue
+		}
+		err = fs.WalkDir(skills, "skills", func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return err
 			}
-			target := filepath.Join(repo.root, destination, filepath.FromSlash(path))
+			target := filepath.Join(root, filepath.FromSlash(path))
 			old, err := os.ReadFile(target)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {
 				return err
@@ -42,6 +55,10 @@ func initProject(repo repository, out io.Writer) error {
 		if err != nil {
 			return err
 		}
+		installed = append(installed, destination)
+	}
+	if len(installed) == 0 {
+		return errors.New("create a .agents directory for Codex or a .claude directory for Claude Code at the repository root, then rerun vire init")
 	}
 	gitignore := filepath.Join(repo.root, ".gitignore")
 	contents, err := os.ReadFile(gitignore)
@@ -69,10 +86,12 @@ func initProject(repo repository, out io.Writer) error {
 			return err
 		}
 	}
-	if err := installHook(repo.root); err != nil {
-		return err
+	if slices.Contains(installed, ".claude") {
+		if err := installHook(repo.root); err != nil {
+			return err
+		}
 	}
-	_, err = fmt.Fprintln(out, "Installed the Vire skills and Claude Code stop hook. Ask your agent to set up Vire in this project.")
+	_, err = fmt.Fprintf(out, "Installed Vire skills in %s. Ask your agent to set up Vire in this project.\n", strings.Join(installed, " and "))
 	return err
 }
 

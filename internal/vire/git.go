@@ -2,10 +2,13 @@ package vire
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,10 +42,15 @@ func trimLine(s []byte) string { return strings.TrimSuffix(strings.TrimSuffix(st
 
 func (r repository) git(args ...string) ([]byte, error) { return r.gitAt(r.root, args...) }
 
-func (r repository) gitAt(dir string, args ...string) ([]byte, error) {
-	cmd := exec.Command("git", args...)
+func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	return cmd
+}
+
+func (r repository) gitAt(dir string, args ...string) ([]byte, error) {
+	cmd := gitCommand(context.Background(), dir, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -66,6 +74,21 @@ func (r repository) branch(ref string) (string, error) {
 		return "", errors.New("use --branch when the checkout has no current branch")
 	}
 	return trimLine(value), nil
+}
+
+func (r repository) reviewCheckout(branch, head string) (repository, bool) {
+	out, err := r.git("worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return repository{}, false
+	}
+	for _, entry := range strings.Split(string(out), "\x00\x00") {
+		fields := strings.Split(entry, "\x00")
+		path, ok := strings.CutPrefix(fields[0], "worktree ")
+		if ok && slices.Contains(fields, "branch refs/heads/"+branch) && slices.Contains(fields, "HEAD "+head) {
+			return repository{root: path, checkout: path}, true
+		}
+	}
+	return repository{}, false
 }
 
 func (r repository) commits(branch, base string, working bool) (Commits, error) {
@@ -111,14 +134,10 @@ type Hunk struct {
 
 type gitPath struct{ change, current, previous string }
 
-func (r repository) hunks(c Commits, patterns []string, working bool) ([]Hunk, error) {
-	args := []string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--diff-algorithm=myers"}
-	refs := []string{c.MergeBase, c.Head}
-	if working {
-		refs = refs[:1]
-		r.root = r.checkout
-	}
-	listArgs := append(slices.Clone(args), "--name-status", "-z")
+var reviewDiffArgs = []string{"--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--diff-algorithm=myers"}
+
+func (r repository) diffPaths(refs []string) ([]gitPath, error) {
+	listArgs := append(slices.Clone(reviewDiffArgs), "--name-status", "-z")
 	names, err := r.git(append(listArgs, refs...)...)
 	if err != nil {
 		return nil, err
@@ -137,62 +156,123 @@ func (r repository) hunks(c Commits, patterns []string, working bool) ([]Hunk, e
 		}
 		paths = append(paths, path)
 	}
-	out, err := r.git(append(append(args, "--patch", "--unified=0"), refs...)...)
+	return paths, nil
+}
+
+func (r repository) diffPatch(refs []string, context string, paths ...string) ([]byte, error) {
+	args := append(slices.Clone(reviewDiffArgs), "--patch", "--unified="+context, "--inter-hunk-context=0", "--submodule=short")
+	args = append(args, refs...)
+	return r.git(append(append(args, "--"), paths...)...)
+}
+
+func (r repository) untrackedPaths() ([]string, error) {
+	out, err := r.git("ls-files", "--others", "--exclude-standard", "-z", "--", ".", ":(exclude).vire/reviews")
+	if len(out) == 0 || err != nil {
+		return nil, err
+	}
+	return strings.Split(strings.TrimSuffix(string(out), "\x00"), "\x00"), nil
+}
+
+func (r repository) openWorktreeFile(name string) (*os.File, fs.FileInfo, error) {
+	root, err := os.OpenRoot(r.root)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer root.Close()
+	path := filepath.FromSlash(name)
+	info, err := root.Lstat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, info, nil
+	}
+	file, err := root.Open(path)
+	return file, info, err
+}
+
+func (r repository) readWorktreeFile(name string, limit int64) (fs.FileMode, []byte, error) {
+	file, info, err := r.openWorktreeFile(name)
+	if err != nil {
+		return 0, nil, err
+	}
+	mode := info.Mode()
+	if file == nil {
+		return mode, nil, nil
+	}
+	defer file.Close()
+	if limit > 0 && info.Size() > limit {
+		return mode, nil, nil
+	}
+	var reader io.Reader = file
+	if limit > 0 {
+		reader = io.LimitReader(file, limit+1)
+	}
+	content, err := io.ReadAll(reader)
+	return mode, content, err
+}
+
+func untrackedHunks(count map[string]int, name string, mode fs.FileMode, content []byte, patterns []string) []Hunk {
+	path := gitPath{"A", name, ""}
+	if !mode.IsRegular() {
+		return []Hunk{makeHunk(count, path, "Added "+mode.String(), patterns, true)}
+	}
+	hunks := []Hunk{makeHunk(count, path, "new file mode 100644\n", patterns, true)}
+	if len(content) > 0 {
+		patch := "@@ new file @@\n+" + strings.ReplaceAll(strings.TrimSuffix(string(content), "\n"), "\n", "\n+")
+		hunks = append(hunks, makeHunk(count, path, patch, patterns, false))
+	}
+	return hunks
+}
+
+func (r repository) hunks(c Commits, patterns []string, working bool) ([]Hunk, error) {
+	refs := []string{c.MergeBase, c.Head}
+	if working {
+		refs = refs[:1]
+		r.root = r.checkout
+	}
+	paths, err := r.diffPaths(refs)
 	if err != nil {
 		return nil, err
 	}
-	blocks := fileHeader.Split(string(out), -1)
-	if len(blocks)-1 != len(paths) {
-		return nil, errors.New("Git returned inconsistent name and patch data; retry the command")
+	out, err := r.diffPatch(refs, "0")
+	if err != nil {
+		return nil, err
 	}
+	blocks := fileHeader.Split(string(out), -1)[1:]
 	var result []Hunk
 	count := map[string]int{}
-	for i, path := range paths {
-		block := "diff --git " + blocks[i+1]
-		starts := hunkHeader.FindAllStringIndex(block, -1)
-		headerEnd := len(block)
-		if len(starts) > 0 {
-			headerEnd = starts[0][0]
+	for _, path := range paths {
+		sections := 1
+		if path.change == "T" {
+			// Git represents a type change as separate deletion and addition patches.
+			sections = 2
 		}
-		meta := block[:headerEnd]
-		if len(starts) == 0 || path.previous != "" || path.change == "A" || path.change == "D" || strings.Contains(meta, "old mode ") {
-			result = append(result, makeHunk(count, path, meta, patterns, true))
+		if len(blocks) < sections {
+			return nil, errors.New("Git returned inconsistent name and patch data; retry the command")
 		}
-		for next, span := range starts {
-			end := len(block)
-			if next+1 < len(starts) {
-				end = starts[next+1][0]
-			}
-			result = append(result, makeHunk(count, path, block[span[0]:end], patterns, false))
+		for _, block := range blocks[:sections] {
+			result = append(result, patchHunks(count, path, "diff --git "+block, patterns)...)
 		}
+		blocks = blocks[sections:]
+	}
+	if len(blocks) != 0 {
+		return nil, errors.New("Git returned inconsistent name and patch data; retry the command")
 	}
 	if working {
-		untracked, err := r.git("ls-files", "--others", "--exclude-standard", "-z")
+		untracked, err := r.untrackedPaths()
 		if err != nil {
 			return nil, err
 		}
-		for _, name := range strings.Split(strings.TrimSuffix(string(untracked), "\x00"), "\x00") {
-			if name == "" || !visiblePath(name, patterns) {
+		for _, name := range untracked {
+			if !visiblePath(name, patterns) {
 				continue
 			}
-			path := filepath.Join(r.root, filepath.FromSlash(name))
-			info, err := os.Lstat(path)
+			mode, content, err := r.readWorktreeFile(name, 0)
 			if err != nil {
 				return nil, err
 			}
-			if !info.Mode().IsRegular() {
-				result = append(result, makeHunk(count, gitPath{"A", name, ""}, "Added "+info.Mode().String(), patterns, true))
-				continue
-			}
-			content, err := os.ReadFile(path)
-			if err != nil {
-				return nil, err
-			}
-			patch := "@@ new file @@\n+" + strings.ReplaceAll(strings.TrimSuffix(string(content), "\n"), "\n", "\n+")
-			result = append(result, makeHunk(count, gitPath{"A", name, ""}, "new file mode 100644\n", patterns, true))
-			if len(content) > 0 {
-				result = append(result, makeHunk(count, gitPath{"A", name, ""}, patch, patterns, false))
-			}
+			result = append(result, untrackedHunks(count, name, mode, content, patterns)...)
 		}
 	}
 	return result, nil
@@ -200,6 +280,27 @@ func (r repository) hunks(c Commits, patterns []string, working bool) ([]Hunk, e
 
 var fileHeader = regexp.MustCompile("(?m)^diff --git ")
 var hunkHeader = regexp.MustCompile("(?m)^@@ ")
+
+func patchHunks(count map[string]int, path gitPath, block string, patterns []string) []Hunk {
+	var result []Hunk
+	starts := hunkHeader.FindAllStringIndex(block, -1)
+	headerEnd := len(block)
+	if len(starts) > 0 {
+		headerEnd = starts[0][0]
+	}
+	meta := block[:headerEnd]
+	if len(starts) == 0 || path.previous != "" || path.change == "A" || path.change == "D" || path.change == "T" || strings.Contains(meta, "old mode ") {
+		result = append(result, makeHunk(count, path, meta, patterns, true))
+	}
+	for next, span := range starts {
+		end := len(block)
+		if next+1 < len(starts) {
+			end = starts[next+1][0]
+		}
+		result = append(result, makeHunk(count, path, block[span[0]:end], patterns, false))
+	}
+	return result
+}
 
 func makeHunk(occurrences map[string]int, path gitPath, patch string, patterns []string, meta bool) Hunk {
 	var content strings.Builder

@@ -13,19 +13,26 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"vire/schemas"
 )
 
 const usage = `Vire reviews what a code change does for users.
 
-  init                       Install project skills and the Claude Code stop hook
+  init                       Install Vire skills for existing agent directories
   schema [review|record|config|flow]
   diff      [--branch NAME] [--base REF] [--changed] [--working]
   record    [--branch NAME] [--author|--working] < record.json
   check     [--branch NAME] [--working]
   capture   [plan|approve] [--branch NAME] [--wait]
   review    [--branch NAME] [--no-open|--json]
+  reviews   [--no-open]     Open the local list of reviews
+  instructions              Print this repository's AI review instructions
+  inbox     [--branch NAME] [--follow | --wait [--timeout 5m]]
+  agent start --host codex|claude [--branch NAME] [--base REF] [--no-open]
+  agent     [status|connect|disconnect] [--branch NAME] [-- WAKE_COMMAND ...]
+  reply     [--branch NAME] --question ID --claim TOKEN < answer.txt
   export    --out NEW_DIRECTORY [--branch NAME]
   feedback  [--out NEW_DIRECTORY] [--branch NAME]
   clean     [--branch NAME]
@@ -68,10 +75,10 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	case "_worker":
 		return runWorker(ctx, in, out)
 	case "_serve":
-		if len(args) != 3 {
+		if len(args) != 1 {
 			return errors.New("invalid server arguments")
 		}
-		return serve(ctx, args[0], args[1], args[2])
+		return (reviewHub{dir: args[0]}).serve(ctx)
 	case "schema":
 		name := "review"
 		if len(args) == 1 {
@@ -92,8 +99,10 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	flags.StringVar(&o.branch, "branch", "", "branch to review, defaults to the current branch")
 	flags.StringVar(&o.base, "base", "", "base branch or commit")
 	sub := ""
+	var question, claim, reviewerHost string
+	var inbox inboxOptions
 	switch command {
-	case "init":
+	case "init", "instructions":
 	case "diff":
 		flags.BoolVar(&o.changed, "changed", false, "only hunks awaiting an independent check")
 		flags.BoolVar(&o.readOnly, "read-only", false, "read the diff without updating the review")
@@ -112,6 +121,24 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	case "review":
 		flags.BoolVar(&o.noOpen, "no-open", false, "print the local page URL")
 		flags.BoolVar(&o.jsonOutput, "json", false, "print current review JSON")
+	case "reviews":
+		flags.BoolVar(&o.noOpen, "no-open", false, "print the local review list URL")
+	case "inbox":
+		flags.BoolVar(&inbox.wait, "wait", false, "wait for the next question")
+		flags.BoolVar(&inbox.follow, "follow", false, "stream questions until disconnected")
+		flags.DurationVar(&inbox.timeout, "timeout", 5*time.Minute, "maximum wait for a single question")
+	case "agent":
+		sub = "status"
+		if len(args) > 0 && slices.Contains([]string{"start", "status", "connect", "disconnect"}, args[0]) {
+			sub, args = args[0], args[1:]
+		}
+		if sub == "start" {
+			flags.StringVar(&reviewerHost, "host", "", "local reviewer host (codex or claude)")
+			flags.BoolVar(&o.noOpen, "no-open", false, "print the review URL without opening the browser")
+		}
+	case "reply":
+		flags.StringVar(&question, "question", "", "question ID from vire inbox")
+		flags.StringVar(&claim, "claim", "", "claim token from vire inbox")
 	case "feedback", "export":
 		flags.StringVar(&o.out, "out", "", "new directory for exported files")
 	case "clean":
@@ -121,8 +148,19 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if flags.NArg() > 0 {
+	if flags.NArg() > 0 && !(command == "agent" && sub == "connect") {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if command == "reviews" {
+		hub, err := localReviewHub()
+		if err != nil {
+			return err
+		}
+		address, err := hub.ensureServing(ctx)
+		if err != nil {
+			return err
+		}
+		return openReviewURL(address, o.noOpen, out)
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -154,11 +192,44 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if command == "init" {
 		return initProject(r, out)
 	}
-	c, l, configHash, err := configs(r)
-	if err != nil {
+	if command == "instructions" {
+		hub, err := localReviewHub()
+		if err != nil {
+			return err
+		}
+		instructions, err := hub.reviewInstructions(r.root)
+		if err != nil || instructions == "" {
+			return err
+		}
+		_, err = fmt.Fprintln(out, strings.TrimSuffix(instructions, "\n"))
 		return err
 	}
 	branch, err := r.branch(o.branch)
+	if err != nil {
+		return err
+	}
+	s := newStore(r, branch)
+	switch command {
+	case "inbox":
+		return inboxCommand(ctx, s, inbox, out)
+	case "reply":
+		return replyCommand(s, question, claim, in, out)
+	case "agent":
+		if sub != "start" {
+			hub, err := localReviewHub()
+			if err != nil {
+				return err
+			}
+			return hub.agentCommand(ctx, s, sub, flags.Args(), out)
+		}
+		if !supportedReviewerHost(reviewerHost) {
+			return errors.New("choose --host codex or --host claude")
+		}
+		if os.Getenv("VIRE_BACKGROUND_REVIEWER") == "1" {
+			return errors.New("this session is already a background reviewer; follow the review skill’s preparation steps")
+		}
+	}
+	c, l, configHash, err := configs(r)
 	if err != nil {
 		return err
 	}
@@ -171,9 +242,16 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			return errors.New("--working requires the branch in the current checkout")
 		}
 	}
-	s := newStore(r, branch)
 	if command == "clean" {
-		return cleanReview(s, out)
+		hub, err := localReviewHub()
+		if err != nil {
+			return err
+		}
+		if err := hub.cleanReview(ctx, s); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintf(out, "Cleaned review for %s\n", s.branch)
+		return err
 	}
 	if command == "feedback" {
 		return exportFeedback(s, o.out, out)
@@ -296,6 +374,12 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			return encode(out, res)
 		}
 		return openReview(ctx, s, o.noOpen, out)
+	case "agent":
+		hub, err := localReviewHub()
+		if err != nil {
+			return err
+		}
+		return hub.queueReviewer(ctx, s, reviewerHost, res.Commits, o.noOpen, out)
 	case "capture":
 		return captureCommand(ctx, s, res, c, l, configHash, sub, o.wait, in, out)
 	}
@@ -333,34 +417,6 @@ func sendDiff(out io.Writer, r Review, c Commits, hunks []Hunk, changed bool) er
 	}
 	// The independent pass receives no summaries, cards, decisions or reviewer feedback.
 	return encode(out, map[string]any{"branch": r.Branch, "commits": c, "round": r.Round, "hunks": nonNil(hunks)})
-}
-
-func cleanReview(s store, out io.Writer) error {
-	capture, err := s.lock("capture")
-	if err != nil {
-		return err
-	}
-	defer capture.Close()
-	page, err := s.lock("page")
-	if err != nil {
-		return err
-	}
-	defer page.Close()
-	lock, err := s.lock("write")
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	if err := stopReview(s); err != nil {
-		return err
-	}
-	for _, dir := range []string{s.dir, s.dir + ".draft"} {
-		if err := os.RemoveAll(dir); err != nil {
-			return err
-		}
-	}
-	_, err = fmt.Fprintf(out, "Cleaned review for %s\n", s.branch)
-	return err
 }
 
 func safeRelative(path string) bool {
