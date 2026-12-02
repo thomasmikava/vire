@@ -41,7 +41,7 @@ func TestInboxFollowKeepsTheSameListenerForReplies(t *testing.T) {
 			if err != nil || !presence.Listening || presence.Answering != q.ID {
 				t.Fatalf("missing stream presence while answering: %+v, %v", presence, err)
 			}
-			if _, err := replyToQuestion(s, q.ID, event.Claim, "Synthetic answer", time.Now()); err != nil {
+			if _, err := replyToFeedback(s, q.ID, event.Claim, "Synthetic answer", time.Now(), false); err != nil {
 				t.Fatal(err)
 			}
 		case err := <-done:
@@ -99,7 +99,7 @@ func TestWakeConnectionSurvivesRestartWithoutClaiming(t *testing.T) {
 		t.Fatalf("wake should signal the agent and leave the question unclaimed: %+v, %v", presence, err)
 	}
 	event := readInboxEvent(t, s)
-	if _, err := replyToQuestion(s, q.ID, event.Claim, "Synthetic reply", time.Now()); err != nil {
+	if _, err := replyToFeedback(s, q.ID, event.Claim, "Synthetic reply", time.Now(), false); err != nil {
 		t.Fatal(err)
 	}
 	followUp := postQuestion(t, s, "A synthetic follow-up")

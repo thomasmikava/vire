@@ -66,15 +66,15 @@ func TestInboxDeliveryAndFollowUp(t *testing.T) {
 	if again := readInboxEvent(t, s); again.Status != "busy" {
 		t.Fatalf("duplicate delivery: %+v", again)
 	}
-	if _, err := replyToQuestion(s, first.ID, token(), "Wrong claim", time.Now()); err == nil {
+	if _, err := replyToFeedback(s, first.ID, token(), "Wrong claim", time.Now(), false); err == nil {
 		t.Fatal("wrong claim was accepted")
 	}
 	answer := "Yes. Old records use the same path."
 	var reply bytes.Buffer
-	if err := replyCommand(s, first.ID, item.Claim, strings.NewReader(answer), &reply); err != nil {
+	if err := replyCommand(s, first.ID, item.Claim, false, strings.NewReader(answer), &reply); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := replyToQuestion(s, first.ID, item.Claim, answer, time.Now()); err != nil || got.Answer.Text != answer {
+	if got, err := replyToFeedback(s, first.ID, item.Claim, answer, time.Now(), false); err != nil || got.Answer.Text != answer {
 		t.Fatalf("an identical retry should keep the saved answer: %+v, %v", got, err)
 	}
 	second := postQuestion(t, s, "What happens when the value is missing?")
@@ -148,7 +148,7 @@ func TestExpiredQuestionReturnsAndKeepsOriginalContext(t *testing.T) {
 	s := inboxReview(t, t.TempDir(), "feature")
 	old := postQuestion(t, s, "What did the first revision do?")
 	now := time.Now()
-	first, err := claimNextQuestion(s, now)
+	first, err := claimNextFeedback(s, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,12 +161,42 @@ func TestExpiredQuestionReturnsAndKeepsOriginalContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	recoveredAt := now.Add(questionClaimDuration + time.Second)
-	if _, err := replyToQuestion(s, old.ID, first.Claim, "Old claim", recoveredAt); err == nil {
+	if _, err := replyToFeedback(s, old.ID, first.Claim, "Old claim", recoveredAt, false); err == nil {
 		t.Fatal("expired claim was accepted")
 	}
-	recovered, err := claimNextQuestion(s, recoveredAt)
+	recovered, err := claimNextFeedback(s, recoveredAt)
 	if err != nil || recovered.Question == nil || recovered.Question.ID != old.ID ||
 		recovered.Question.Commits.Head != "head" || recovered.Claim == first.Claim || recovered.Card != nil {
 		t.Fatalf("expired question or original context was lost: %+v, %v", recovered, err)
+	}
+}
+
+func TestInboxChangeRequestsKeepContextAndSkipSupersededDecisions(t *testing.T) {
+	s := inboxReview(t, t.TempDir(), "feature")
+	request := Feedback{Action: "suggest", Card: "change", Revision: 1, Text: "Clarify the label."}
+	if err := addFeedback(s, &request); err != nil {
+		t.Fatal(err)
+	}
+	current := readInboxEvent(t, s)
+	if current.Status != "change-request" || current.Request == nil || current.Request.ID != request.ID ||
+		current.Card == nil || current.Request.Commits.Head != "head" || len(current.Evidence) != 1 {
+		t.Fatalf("request lost review context: %+v", current)
+	}
+	if err := replyCommand(s, request.ID, current.Claim, false, strings.NewReader("Wrong reply kind"), &bytes.Buffer{}); err == nil {
+		t.Fatal("request accepted a question reply")
+	}
+	if err := replyCommand(s, request.ID, current.Claim, true, strings.NewReader("The label now describes the action."), &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	second := Feedback{Action: "suggest", Card: "change", Revision: 1, Text: "Replace the label."}
+	approve := Feedback{Action: "approve", Card: "change", Revision: 1}
+	for _, feedback := range []*Feedback{&second, &approve} {
+		if err := addFeedback(s, feedback); err != nil {
+			t.Fatal(err)
+		}
+	}
+	superseded := readInboxEvent(t, s)
+	if superseded.Request == nil || superseded.Request.ID != second.ID || superseded.Card != nil {
+		t.Fatalf("a superseded change request should allow a reply without a card to edit: %+v", superseded)
 	}
 }

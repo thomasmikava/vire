@@ -21,26 +21,34 @@ import (
 const usage = `Vire reviews what a code change does for users.
 
   init                       Install Vire skills for existing agent directories
-  schema [review|record|config|flow]
+  schema [review|record|config|capture-setup|flow]
+  snapshot  [--branch NAME] [--base REF] [--adopt]  Save the current working tree
   diff      [--branch NAME] [--base REF] [--changed] [--working]
-  record    [--branch NAME] [--author|--working] < record.json
-  check     [--branch NAME] [--working]
-  capture   [plan|approve] [--branch NAME] [--wait]
-  review    [--branch NAME] [--no-open|--json]
+  record    [--branch NAME] [--working] [--author|--reviewer] < record.json
+  check     [--branch NAME] [--working] [--coverage-only]
+  capture   [plan|approve] [--branch NAME] [--wait] [--working]
+  capture plan [--branch NAME] [--working] --setup < setup.json
+  review    [--branch NAME] [--no-open|--json] [--working] [--activity reviewing|saved]
   reviews   [--no-open]     Open the local list of reviews
   instructions              Print this repository's AI review instructions
-  inbox     [--branch NAME] [--follow | --wait [--timeout 5m]]
-  agent start --host codex|claude [--branch NAME] [--base REF] [--no-open]
-  agent     [status|connect|disconnect] [--branch NAME] [-- WAKE_COMMAND ...]
-  reply     [--branch NAME] --question ID --claim TOKEN < answer.txt
-  export    --out NEW_DIRECTORY [--branch NAME]
-  feedback  [--out NEW_DIRECTORY] [--branch NAME]
-  clean     [--branch NAME]
+  inbox     [--branch NAME] [--working] [--follow | --wait [--timeout 5m]]
+  agent listen --host codex|claude [--branch NAME] [--no-open] [--working]
+  agent start --host codex|claude [--branch NAME] [--base REF] [--no-open] [--working]
+  agent     [status|connect|disconnect] [--branch NAME] [--working] [-- WAKE_COMMAND ...]
+  reply     [--branch NAME] [--working] (--question ID | --request ID | --lines ID) --claim TOKEN < reply
+  lines     [--branch NAME] [--working] --request ID [--all]
+  notes     [--branch NAME] [--working] --item ID
+  export    --out NEW_DIRECTORY [--branch NAME] [--working]
+  feedback  [--out NEW_DIRECTORY] [--branch NAME] [--working]
+  clean     [--branch NAME] [--working]
 `
 
 type cliOptions struct {
-	branch, base, out                                                  string
+	branch, base, out, activity                                        string
 	working, changed, author, hook, noOpen, readOnly, jsonOutput, wait bool
+	adopt, captureSetup                                                bool
+	coverageOnly                                                       bool
+	reviewer                                                           bool
 }
 
 type coverageError struct{ count int }
@@ -98,29 +106,38 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	var o cliOptions
 	flags.StringVar(&o.branch, "branch", "", "branch to review, defaults to the current branch")
 	flags.StringVar(&o.base, "base", "", "base branch or commit")
+	if slices.Contains([]string{"diff", "record", "check", "capture", "review", "inbox", "agent", "reply", "lines", "notes", "feedback", "export", "clean"}, command) {
+		flags.BoolVar(&o.working, "working", false, "use the saved working-tree snapshot for this branch")
+	}
 	sub := ""
-	var question, claim, reviewerHost string
+	var question, request, claim, reviewerHost, noteItem, lookupID string
+	var allFileChanges bool
 	var inbox inboxOptions
 	switch command {
 	case "init", "instructions":
+	case "snapshot":
+		flags.BoolVar(&o.adopt, "adopt", false, "convert a matching legacy same-commit review in place")
 	case "diff":
 		flags.BoolVar(&o.changed, "changed", false, "only hunks awaiting an independent check")
 		flags.BoolVar(&o.readOnly, "read-only", false, "read the diff without updating the review")
-		flags.BoolVar(&o.working, "working", false, "include staged and unstaged work in the current checkout")
 	case "record":
-		flags.BoolVar(&o.working, "working", false, "record a draft for the current checkout")
 		flags.BoolVar(&o.author, "author", false, "record original author declarations")
+		flags.BoolVar(&o.reviewer, "reviewer", false, "update review cards without changing original author declarations")
 	case "check":
-		flags.BoolVar(&o.working, "working", false, "check staged and unstaged work in the current checkout")
 		flags.BoolVar(&o.hook, "stop-hook", false, "accept Claude Code Stop hook JSON")
+		flags.BoolVar(&o.coverageOnly, "coverage-only", false, "check that changes have cards without requiring capture")
 	case "capture":
 		flags.BoolVar(&o.wait, "wait", false, "wait up to five minutes for reviewer approval")
 		if len(args) > 0 && (args[0] == "plan" || args[0] == "approve") {
 			sub, args = args[0], args[1:]
 		}
+		if sub == "plan" {
+			flags.BoolVar(&o.captureSetup, "setup", false, "read capture setup for this review as JSON on stdin")
+		}
 	case "review":
 		flags.BoolVar(&o.noOpen, "no-open", false, "print the local page URL")
 		flags.BoolVar(&o.jsonOutput, "json", false, "print current review JSON")
+		flags.StringVar(&o.activity, "activity", "", "show this review as reviewing or saved on the reviews page")
 	case "reviews":
 		flags.BoolVar(&o.noOpen, "no-open", false, "print the local review list URL")
 	case "inbox":
@@ -129,16 +146,23 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		flags.DurationVar(&inbox.timeout, "timeout", 5*time.Minute, "maximum wait for a single question")
 	case "agent":
 		sub = "status"
-		if len(args) > 0 && slices.Contains([]string{"start", "status", "connect", "disconnect"}, args[0]) {
+		if len(args) > 0 && slices.Contains([]string{"listen", "start", "status", "connect", "disconnect"}, args[0]) {
 			sub, args = args[0], args[1:]
 		}
-		if sub == "start" {
+		if sub == "start" || sub == "listen" {
 			flags.StringVar(&reviewerHost, "host", "", "local reviewer host (codex or claude)")
 			flags.BoolVar(&o.noOpen, "no-open", false, "print the review URL without opening the browser")
 		}
 	case "reply":
 		flags.StringVar(&question, "question", "", "question ID from vire inbox")
+		flags.StringVar(&request, "request", "", "change request ID from vire inbox")
+		flags.StringVar(&lookupID, "lines", "", "line lookup ID from vire inbox")
 		flags.StringVar(&claim, "claim", "", "claim token from vire inbox")
+	case "lines":
+		flags.StringVar(&lookupID, "request", "", "line lookup ID from vire inbox")
+		flags.BoolVar(&allFileChanges, "all", false, "show the whole saved file diff with context")
+	case "notes":
+		flags.StringVar(&noteItem, "item", "", "review item ID whose private notes to read")
 	case "feedback", "export":
 		flags.StringVar(&o.out, "out", "", "new directory for exported files")
 	case "clean":
@@ -147,6 +171,12 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	}
 	if err := flags.Parse(args); err != nil {
 		return err
+	}
+	if o.author && o.reviewer {
+		return errors.New("choose --author or --reviewer")
+	}
+	if o.activity != "" && (o.jsonOutput || (o.activity != "reviewing" && o.activity != "saved")) {
+		return errors.New("use --activity reviewing or --activity saved with the review URL")
 	}
 	if flags.NArg() > 0 && !(command == "agent" && sub == "connect") {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
@@ -208,39 +238,87 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if err != nil {
 		return err
 	}
-	s := newStore(r, branch)
+	committedStore := newStore(r, branch)
+	s := committedStore
+	if o.working || command == "snapshot" && !o.adopt {
+		s, err = committedStore.workingStore()
+		if err != nil {
+			return err
+		}
+	}
 	switch command {
+	case "lines":
+		return showLineContext(s, lookupID, allFileChanges, out)
+	case "notes":
+		notes, err := s.notesForItem(noteItem)
+		if err != nil {
+			return err
+		}
+		return encode(out, notes)
 	case "inbox":
 		return inboxCommand(ctx, s, inbox, out)
 	case "reply":
-		return replyCommand(s, question, claim, in, out)
-	case "agent":
-		if sub != "start" {
-			hub, err := localReviewHub()
-			if err != nil {
-				return err
+		if lookupID != "" {
+			if question != "" || request != "" {
+				return errors.New("choose --question, --request, or --lines")
 			}
+			return replyToLineLookup(s, lookupID, claim, in, out)
+		}
+		if request != "" {
+			if question != "" {
+				return errors.New("choose --question or --request")
+			}
+			return replyCommand(s, request, claim, true, in, out)
+		}
+		return replyCommand(s, question, claim, false, in, out)
+	case "agent":
+		hub, err := localReviewHub()
+		if err != nil {
+			return err
+		}
+		if sub != "start" && sub != "listen" {
 			return hub.agentCommand(ctx, s, sub, flags.Args(), out)
 		}
 		if !supportedReviewerHost(reviewerHost) {
 			return errors.New("choose --host codex or --host claude")
 		}
 		if os.Getenv("VIRE_BACKGROUND_REVIEWER") == "1" {
-			return errors.New("this session is already a background reviewer; follow the review skill’s preparation steps")
+			return errors.New("this session is already the background agent for this review")
+		}
+		if sub == "listen" {
+			if o.base != "" {
+				return errors.New("agent listen uses the base of the saved review")
+			}
+			saved, err := s.read()
+			if err != nil {
+				return err
+			}
+			if saved.Round == 0 || strings.TrimSpace(saved.Summary) == "" {
+				return errors.New("record the review in this chat before connecting a follow-up agent")
+			}
+			return hub.queueReviewer(ctx, s, reviewerHost, saved.Commits, o.noOpen, true, out)
 		}
 	}
 	c, l, configHash, err := configs(r)
 	if err != nil {
 		return err
 	}
-	if o.working {
+	liveCoverage := o.hook || command == "check" && o.working && o.coverageOnly
+	if command == "snapshot" || liveCoverage {
 		actual, err := r.branch("")
 		if err != nil {
 			return err
 		}
 		if branch != actual {
-			return errors.New("--working requires the branch in the current checkout")
+			return errors.New("choose the branch in the current checkout to save its working tree")
 		}
+	}
+	if command == "snapshot" {
+		review, err := refreshWorkingReview(ctx, s, c, o.base, o.adopt)
+		if err != nil {
+			return err
+		}
+		return encode(out, map[string]any{"branch": branch, "commits": review.Commits, "round": review.Round, "working": true})
 	}
 	if command == "clean" {
 		hub, err := localReviewHub()
@@ -259,9 +337,6 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if command == "export" {
 		return exportReview(s, o.out, out)
 	}
-	if o.working {
-		s.dir += ".draft"
-	}
 	before, err := s.read()
 	if err != nil {
 		return err
@@ -272,22 +347,48 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if o.base == "" {
 		o.base = c.Base
 	}
-	commits, err := r.commits(branch, o.base, o.working)
-	if err != nil {
-		return err
+	if liveCoverage {
+		return checkLiveWorkingTree(r, committedStore, before, branch, o.base, c.Visible, o.hook, out)
 	}
-	hunks, err := r.hunks(commits, c.Visible, o.working)
+	if o.working && !before.Working && !o.readOnly {
+		if branch != currentBranch(r) {
+			return errors.New("check out the review branch and run vire snapshot first")
+		}
+		before, err = refreshWorkingReview(ctx, s, c, o.base, false)
+		if err != nil {
+			return err
+		}
+	}
+	if before.Working && o.base != "" && o.base != before.Commits.BaseRef {
+		return errors.New("run vire snapshot --base REF to change the working review base")
+	}
+	commits := before.Commits
+	gitRepo := r
+	liveWorking := o.working && !before.Working
+	if liveWorking && branch != currentBranch(r) {
+		return errors.New("check out the review branch and run vire snapshot first")
+	}
+	if before.Working {
+		o.working = true
+		gitRepo = s.snapshotRepository()
+	} else {
+		commits, err = r.commits(branch, o.base, liveWorking)
+		if err != nil {
+			return err
+		}
+	}
+	hunks, err := gitRepo.hunks(commits, c.Visible, liveWorking)
 	if err != nil {
 		return err
 	}
 	var flows, oldFlows []Flow
 	rewrite := false
 	if before.Commits != commits && !o.working {
-		flows, err = flowFiles(r, commits.Head)
+		flows, err = flowFiles(gitRepo, commits.Head)
 		if err != nil {
 			return err
 		}
-		oldFlows, err = flowFiles(r, commits.MergeBase)
+		oldFlows, err = flowFiles(gitRepo, commits.MergeBase)
 		if err != nil {
 			return err
 		}
@@ -310,8 +411,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	}
 	var draft Review
 	if !o.working && before.Commits != commits {
-		ds := s
-		ds.dir += ".draft"
+		ds := s.draftStore()
 		draft, err = ds.read()
 		if err != nil {
 			return err
@@ -323,6 +423,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			return errors.New("review moved while reading Git; retry")
 		}
 		syncReview(review, commits, hunks, flows, oldFlows, rewrite)
+		syncVisualChanges(review, hunks, c)
 		if len(draft.Cards) > 0 && (before.Commits != commits || before.Round == 0) {
 			if err := promoteDraft(review, draft, hunks); err != nil {
 				return err
@@ -335,6 +436,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			}
 			if o.working {
 				mode = "draft"
+			}
+			if o.reviewer {
+				mode = "reviewer"
 			}
 			return applyRecord(review, record, hunks, mode)
 		}
@@ -349,9 +453,10 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	case "record":
 		return encode(out, map[string]any{"branch": branch, "cards": len(res.Cards), "undeclared": nonNil(res.Undeclared), "path": s.dir})
 	case "check":
-		if o.working {
+		readiness := captureReadiness(s, res, c, configHash)
+		if o.working && s.dir != committedStore.dir {
 			// Cards already recorded for committed changes cover the matching worktree hunks.
-			committed, readErr := newStore(r, branch).read()
+			committed, readErr := committedStore.read()
 			if readErr != nil {
 				return readErr
 			}
@@ -359,29 +464,80 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			res.Dismissals = append(res.Dismissals, committed.Dismissals...)
 		}
 		missing := missingCoverage(res, hunks)
+		output := map[string]any{"missing": nonNil(missing), "undeclared": nonNil(res.Undeclared)}
+		if !o.coverageOnly && !o.hook {
+			output["readiness"] = readiness
+			if gaps := unmappedVisualStates(res); len(gaps) > 0 {
+				output["flowGaps"] = gaps
+			}
+		}
 		if len(missing) > 0 {
 			if o.hook {
 				return fmt.Errorf("Vire: run vire diff --working, record the missing changes with vire record --working, then run vire check --working. %w", coverageError{len(missing)})
 			}
-			if err := encode(out, map[string]any{"missing": missing}); err != nil {
+			if err := encode(out, output); err != nil {
 				return err
 			}
 			return coverageError{len(missing)}
 		}
-		return encode(out, map[string]any{"missing": []Hunk{}, "undeclared": nonNil(res.Undeclared)})
+		if err := encode(out, output); err != nil {
+			return err
+		}
+		if !o.coverageOnly && !o.hook && readiness.Status == "draft" {
+			return errCaptureDraft
+		}
+		return nil
 	case "review":
 		if o.jsonOutput {
+			readiness := captureReadiness(s, res, c, configHash)
+			res.Readiness = &readiness
 			return encode(out, res)
 		}
-		return openReview(ctx, s, o.noOpen, out)
+		return openReview(ctx, s, o.noOpen, o.activity, out)
 	case "agent":
 		hub, err := localReviewHub()
 		if err != nil {
 			return err
 		}
-		return hub.queueReviewer(ctx, s, reviewerHost, res.Commits, o.noOpen, out)
+		return hub.queueReviewer(ctx, s, reviewerHost, res.Commits, o.noOpen, false, out)
 	case "capture":
-		return captureCommand(ctx, s, res, c, l, configHash, sub, o.wait, in, out)
+		return captureCommand(ctx, s, res, c, l, configHash, sub, o.wait, o.captureSetup, in, out)
+	}
+	return nil
+}
+
+func currentBranch(r repository) string {
+	branch, _ := r.branch("")
+	return branch
+}
+
+func checkLiveWorkingTree(r repository, committedStore store, saved Review, branch, base string, visible []string, hook bool, out io.Writer) error {
+	commits, err := r.commits(branch, base, true)
+	if err != nil {
+		return err
+	}
+	hunks, err := r.hunks(commits, visible, true)
+	if err != nil {
+		return err
+	}
+	committed, err := committedStore.read()
+	if err != nil {
+		return err
+	}
+	saved.Cards = append(saved.Cards, committed.Cards...)
+	saved.Dismissals = append(saved.Dismissals, committed.Dismissals...)
+	missing := missingCoverage(saved, hunks)
+	if hook {
+		if len(missing) > 0 {
+			return fmt.Errorf("Vire: run vire snapshot, record the missing changes with vire record --working, then run vire check --working --coverage-only. %w", coverageError{len(missing)})
+		}
+		return nil
+	}
+	if err := encode(out, map[string]any{"missing": missing, "undeclared": nonNil(saved.Undeclared)}); err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		return coverageError{len(missing)}
 	}
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -69,15 +70,16 @@ func (h reviewHub) reviewInstructions(root string) (string, error) {
 
 func (h reviewHub) serveRepository(w http.ResponseWriter, r *http.Request, resource, origin string) {
 	id, action, slash := strings.Cut(resource, "/")
-	if !slash || !hexID(id, 64) || (action != "instructions" && action != "delete-reviews") {
+	readable := action == "instructions" || action == "path"
+	if !slash || !hexID(id, 64) || (!readable && action != "delete-reviews") {
 		http.NotFound(w, r)
 		return
 	}
-	if r.Method == http.MethodPost {
+	if r.Method == http.MethodPost && action != "path" {
 		if !acceptPagePost(w, r, origin) {
 			return
 		}
-	} else if r.Method != http.MethodGet || action != "instructions" {
+	} else if r.Method != http.MethodGet || !readable {
 		http.Error(w, "Method rejected", http.StatusMethodNotAllowed)
 		return
 	}
@@ -94,31 +96,36 @@ func (h reviewHub) serveRepository(w http.ResponseWriter, r *http.Request, resou
 		}
 	}
 	if action == "delete-reviews" {
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		if err := h.cleanReviews(ctx, matches); err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				http.Error(w, "A review is busy. Try again when the current operation finishes.", http.StatusConflict)
-			} else {
-				http.Error(w, "Vire could not delete all saved reviews for this repository.", http.StatusInternalServerError)
-			}
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
+		h.serveReviewSetDeletion(w, r, matches)
 		return
 	}
 
 	settings, err := h.readRepositorySettings(id)
 	if err != nil {
-		http.Error(w, "Vire could not load the AI review instructions.", http.StatusInternalServerError)
+		http.Error(w, "Vire could not load the repository settings.", http.StatusInternalServerError)
 		return
 	}
 	if settings.Root == "" {
 		if len(matches) == 0 {
-			http.NotFound(w, r)
-			return
+			locations := make(reviewLocations)
+			for _, s := range reviews {
+				if location := locations.forStore(s); repositoryID(location.root) == id {
+					settings.Root = location.root
+					break
+				}
+			}
+			if settings.Root == "" {
+				http.NotFound(w, r)
+				return
+			}
+		} else {
+			settings.Root = matches[0].repo.root
 		}
-		settings.Root = matches[0].repo.root
+	}
+	if action == "path" {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, settings.Root)
+		return
 	}
 	if r.Method == http.MethodGet {
 		w.Header().Set("Content-Type", "application/json")
@@ -150,6 +157,20 @@ func (h reviewHub) serveRepository(w http.ResponseWriter, r *http.Request, resou
 	}
 	if err != nil {
 		http.Error(w, "Vire could not save the AI review instructions.", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h reviewHub) serveReviewSetDeletion(w http.ResponseWriter, r *http.Request, matches []store) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := h.cleanReviews(ctx, matches); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			http.Error(w, "A review is busy. Try again when the current operation finishes.", http.StatusConflict)
+		} else {
+			http.Error(w, "Vire could not delete the selected reviews.", http.StatusInternalServerError)
+		}
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

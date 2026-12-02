@@ -26,15 +26,17 @@ type questionClaim struct {
 }
 
 type inboxEvent struct {
-	Status       string     `json:"status"`
-	Branch       string     `json:"branch"`
-	Question     *Feedback  `json:"question,omitempty"`
-	Claim        string     `json:"claim,omitempty"`
-	ClaimExpires *time.Time `json:"claimExpires,omitempty"`
-	Card         *Card      `json:"card,omitempty"`
-	Conversation []Feedback `json:"conversation,omitempty"`
-	Evidence     []Evidence `json:"evidence,omitempty"`
-	ReviewDir    string     `json:"reviewDir,omitempty"`
+	Status       string      `json:"status"`
+	Branch       string      `json:"branch"`
+	Question     *Feedback   `json:"question,omitempty"`
+	Request      *Feedback   `json:"request,omitempty"`
+	LineLookup   *lineLookup `json:"lineLookup,omitempty"`
+	Claim        string      `json:"claim,omitempty"`
+	ClaimExpires *time.Time  `json:"claimExpires,omitempty"`
+	Card         *Card       `json:"card,omitempty"`
+	Conversation []Feedback  `json:"conversation,omitempty"`
+	Evidence     []Evidence  `json:"evidence,omitempty"`
+	ReviewDir    string      `json:"reviewDir,omitempty"`
 }
 
 type inboxPresence struct {
@@ -47,6 +49,15 @@ type inboxPresence struct {
 type inboxOptions struct {
 	wait, follow bool
 	timeout      time.Duration
+}
+
+func (f Feedback) changeRequest() bool {
+	return f.Action == "suggest" || f.Action == "request-fix"
+}
+
+func (f Feedback) awaitsAgent() bool {
+	// Older change requests were saved for manual export.
+	return f.Answer == nil && (f.Action == "question" || (f.changeRequest() && f.Commits != nil))
 }
 
 func inboxCommand(ctx context.Context, s store, options inboxOptions, out io.Writer) error {
@@ -95,11 +106,11 @@ func inboxCommand(ctx context.Context, s store, options inboxOptions, out io.Wri
 			}
 			return ctx.Err()
 		}
-		event, err := claimNextQuestion(s, time.Now())
+		event, err := claimNextFeedback(s, time.Now())
 		if err != nil {
 			return err
 		}
-		if event.Question != nil {
+		if event.Claim != "" {
 			if err := writeEvent(out, event); err != nil {
 				_ = releaseQuestionClaim(s, event.Claim)
 				return err
@@ -123,7 +134,7 @@ func writeEvent(out io.Writer, event inboxEvent) error {
 	return json.NewEncoder(out).Encode(event)
 }
 
-func claimNextQuestion(s store, now time.Time) (inboxEvent, error) {
+func claimNextFeedback(s store, now time.Time) (inboxEvent, error) {
 	event := inboxEvent{Status: "empty", Branch: s.branch}
 	lock, err := s.lock("write")
 	if err != nil {
@@ -145,8 +156,19 @@ func claimNextQuestion(s store, now time.Time) (inboxEvent, error) {
 		event.Status = "busy"
 		return event, nil
 	}
-	index := slices.IndexFunc(r.Feedback, func(f Feedback) bool { return f.Action == "question" && f.Answer == nil })
+	index := slices.IndexFunc(r.Feedback, Feedback.awaitsAgent)
 	if index < 0 {
+		for _, lookup := range r.LineLookups {
+			if !lookup.pending(r) {
+				continue
+			}
+			claim = questionClaim{Question: lookup.ID, Token: token(), Expires: now.UTC().Add(questionClaimDuration)}
+			if err := writeJSON(questionClaimPath(s), claim); err != nil {
+				return event, err
+			}
+			return inboxEvent{Status: "find-lines", Branch: s.branch, LineLookup: &lookup, Card: lookup.card(r),
+				Claim: claim.Token, ClaimExpires: &claim.Expires, ReviewDir: s.dir}, nil
+		}
 		return event, nil
 	}
 	q := r.Feedback[index]
@@ -158,8 +180,16 @@ func claimNextQuestion(s store, now time.Time) (inboxEvent, error) {
 		Status: "question", Branch: s.branch, Question: &q, Claim: claim.Token,
 		ClaimExpires: &claim.Expires, ReviewDir: s.dir,
 	}
+	if q.changeRequest() {
+		event.Status, event.Question, event.Request = "change-request", nil, &q
+		if slices.ContainsFunc(r.Feedback[index+1:], func(f Feedback) bool {
+			return f.Card == q.Card && f.Action != "question"
+		}) {
+			return event, nil
+		}
+	}
 	for _, earlier := range r.Feedback[:index] {
-		if earlier.Card == q.Card && earlier.Action == "question" {
+		if earlier.Card == q.Card && (earlier.Action == "question" || earlier.changeRequest()) {
 			event.Conversation = append(event.Conversation, earlier)
 		}
 	}
@@ -196,9 +226,12 @@ func readQuestionClaim(s store) (questionClaim, error) {
 }
 
 func activeClaim(r Review, claim questionClaim, now time.Time) bool {
-	return now.Before(claim.Expires) && slices.ContainsFunc(r.Feedback, func(f Feedback) bool {
-		return f.ID == claim.Question && f.Action == "question" && f.Answer == nil
-	})
+	return now.Before(claim.Expires) && pendingAgentItem(r, claim.Question)
+}
+
+func pendingAgentItem(r Review, id string) bool {
+	return slices.ContainsFunc(r.Feedback, func(f Feedback) bool { return f.ID == id && f.awaitsAgent() }) ||
+		slices.ContainsFunc(r.LineLookups, func(l lineLookup) bool { return l.ID == id && l.pending(r) })
 }
 
 func releaseQuestionClaim(s store, token string) error {
@@ -246,9 +279,9 @@ func agentPresence(s store) (inboxPresence, error) {
 	return presence, nil
 }
 
-func replyCommand(s store, id, claim string, in io.Reader, out io.Writer) error {
+func replyCommand(s store, id, claim string, request bool, in io.Reader, out io.Writer) error {
 	if !validFeedbackToken(id) || !validFeedbackToken(claim) {
-		return errors.New("use --question and --claim from vire inbox")
+		return errors.New("use the feedback ID and --claim from vire inbox")
 	}
 	data, err := io.ReadAll(io.LimitReader(in, answerLimit+1))
 	if err != nil {
@@ -258,7 +291,7 @@ func replyCommand(s store, id, claim string, in io.Reader, out io.Writer) error 
 	if len(data) > answerLimit || answer == "" || !utf8.Valid(data) {
 		return fmt.Errorf("provide a UTF-8 reply of 1–%d bytes on stdin", answerLimit)
 	}
-	saved, err := replyToQuestion(s, id, claim, answer, time.Now())
+	saved, err := replyToFeedback(s, id, claim, answer, time.Now(), request)
 	if err != nil {
 		return err
 	}
@@ -273,17 +306,19 @@ func validFeedbackToken(value string) bool {
 	return err == nil
 }
 
-func replyToQuestion(s store, id, claimToken, answer string, now time.Time) (Feedback, error) {
+func replyToFeedback(s store, id, claimToken, answer string, now time.Time, request bool) (Feedback, error) {
 	var saved Feedback
 	_, err := s.update(func(r *Review) error {
-		index := slices.IndexFunc(r.Feedback, func(f Feedback) bool { return f.ID == id && f.Action == "question" })
+		index := slices.IndexFunc(r.Feedback, func(f Feedback) bool {
+			return f.ID == id && (request && f.changeRequest() && f.Commits != nil || !request && f.Action == "question")
+		})
 		if index < 0 {
-			return errors.New("question does not belong to this review")
+			return errors.New("that question or change request does not belong to this review")
 		}
 		q := &r.Feedback[index]
 		if q.Answer != nil {
 			if q.Answer.Text != answer {
-				return errors.New("this question already has an answer")
+				return errors.New("this feedback already has a reply")
 			}
 			saved = *q
 			return nil
@@ -293,7 +328,7 @@ func replyToQuestion(s store, id, claimToken, answer string, now time.Time) (Fee
 			return err
 		}
 		if claim.Question != id || claim.Token != claimToken || !now.Before(claim.Expires) {
-			return errors.New("question claim is missing or expired; run vire inbox again")
+			return errors.New("feedback claim is missing or expired; run vire inbox again")
 		}
 		q.Answer = &QuestionAnswer{Text: answer, Created: now.UTC().Format(time.RFC3339)}
 		saved = *q

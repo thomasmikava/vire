@@ -157,6 +157,15 @@ func (h reviewHub) reviewAgentPresence(s store) (inboxPresence, error) {
 		presence.Reviewer = connection.Reviewer.Phase
 		if presence.Reviewer == "failed" {
 			presence.Wake = "failed"
+		} else if connection.Reviewer.prepared() {
+			review, err := s.read()
+			if err == nil {
+				if s.reviewReadiness(review).Status == "draft" {
+					presence.Reviewer = "draft"
+				} else {
+					presence.Reviewer = "ready"
+				}
+			}
 		}
 	}
 	return presence, nil
@@ -207,7 +216,7 @@ func (h reviewHub) startWake(ctx context.Context, s store, now time.Time, runnin
 	if err != nil || connection.ID == "" || ctx.Err() != nil {
 		return false
 	}
-	if connection.Reviewer != nil && connection.Reviewer.Phase != "ready" {
+	if connection.Reviewer != nil && !connection.Reviewer.prepared() {
 		return h.prepareReviewer(ctx, s, connection, running, workers)
 	}
 	r, err := s.read()
@@ -216,9 +225,17 @@ func (h reviewHub) startWake(ctx context.Context, s store, now time.Time, runnin
 	}
 	var pending string
 	for i := len(r.Feedback) - 1; i >= 0; i-- {
-		if f := r.Feedback[i]; f.Action == "question" && f.Answer == nil {
+		if f := r.Feedback[i]; f.awaitsAgent() {
 			pending = f.ID
 			break
+		}
+	}
+	if pending == "" {
+		for _, l := range r.LineLookups {
+			if l.pending(r) {
+				pending = l.ID
+				break
+			}
 		}
 	}
 	if pending == "" {
@@ -250,39 +267,33 @@ func (h reviewHub) startWake(ctx context.Context, s store, now time.Time, runnin
 		return false
 	}
 
-	args := connection.Command
+	wake, cancel := context.WithTimeout(ctx, wakeTimeout)
+	var wait func() error
 	if connection.Reviewer != nil {
-		prompt, err := h.reviewPrompt(s, reviewerFollowUpPrompt(s.branch))
-		if err != nil {
+		wait = func() error {
+			return h.runReviewer(wake, s, connection, reviewerFollowUpPrompt(s.branch), pending)
+		}
+	} else {
+		cmd := exec.CommandContext(wake, connection.Command[0], connection.Command[1:]...)
+		cmd.Dir = s.repo.root
+		cmd.Env = append(cmd.Environ(), "VIRE_REVIEW_BRANCH="+s.branch, "VIRE_REVIEW_ROOT="+s.repo.root, "VIRE_WAKE_EVENT="+pending)
+		configureProcess(cmd, false)
+		cmd.Cancel = func() error { return stopProcess(cmd) }
+		cmd.WaitDelay = time.Second
+		if err := cmd.Start(); err != nil {
+			cancel()
 			connection.Outcome = "failed"
 			_ = writeJSON(h.connectionPath(s), connection)
 			return false
 		}
-		args = connection.Reviewer.command(prompt)
-	}
-	wake, cancel := context.WithTimeout(ctx, wakeTimeout)
-	cmd := exec.CommandContext(wake, args[0], args[1:]...)
-	cmd.Dir = s.repo.root
-	env := cmd.Environ()
-	if connection.Reviewer != nil {
-		env = dedicatedReviewerEnv(env)
-	}
-	cmd.Env = append(env, "VIRE_REVIEW_BRANCH="+s.branch, "VIRE_REVIEW_ROOT="+s.repo.root, "VIRE_WAKE_EVENT="+pending)
-	configureProcess(cmd, false)
-	cmd.Cancel = func() error { return stopProcess(cmd) }
-	cmd.WaitDelay = time.Second
-	if err := cmd.Start(); err != nil {
-		cancel()
-		connection.Outcome = "failed"
-		_ = writeJSON(h.connectionPath(s), connection)
-		return false
+		wait = cmd.Wait
 	}
 	workers.Add(1)
 	go func() {
 		defer workers.Done()
 		defer running.Close()
 		defer cancel()
-		err := cmd.Wait()
+		err := wait()
 		if err := h.finishWake(s, connection, err); err != nil {
 			fmt.Fprintln(os.Stderr, "Vire agent wake:", err)
 		}
@@ -297,7 +308,7 @@ func (h reviewHub) finishWake(s store, started agentConnection, result error) er
 	}
 	defer lock.Close()
 	connection, err := h.readConnection(s)
-	if err != nil || connection.ID != started.ID {
+	if err != nil || connection.ID != started.ID || connection.Question != started.Question {
 		return err
 	}
 	connection.Outcome = "notified"
@@ -305,13 +316,8 @@ func (h reviewHub) finishWake(s store, started agentConnection, result error) er
 		review, err := s.read()
 		if err != nil {
 			result = err
-		} else {
-			for _, feedback := range review.Feedback {
-				if feedback.ID == started.Question && feedback.Answer == nil {
-					result = errors.New("background reviewer finished without answering the queued question")
-					break
-				}
-			}
+		} else if pendingAgentItem(review, started.Question) {
+			result = errors.New("background agent finished without replying to the queued feedback")
 		}
 	}
 	if result != nil {

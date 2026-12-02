@@ -33,6 +33,7 @@ type capturePlan struct {
 	Approved   bool              `json:"approved"`
 	ConfigHash string            `json:"configHash"`
 	Image      string            `json:"image"`
+	Setup      captureSetup      `json:"setup,omitempty"`
 }
 
 type captureJob struct {
@@ -75,21 +76,22 @@ type relayResponse struct {
 	Header http.Header `json:"header,omitempty"`
 }
 
-func captureCommand(ctx context.Context, s store, r Review, c Config, l LocalConfig, configHash, sub string, wait bool, in io.Reader, out io.Writer) error {
-	scenarios, err := scenarioSet(r, c)
+func captureCommand(ctx context.Context, s store, r Review, project Config, l LocalConfig, projectHash, sub string, wait, fromStdin bool, in io.Reader, out io.Writer) error {
+	var setup captureSetup
+	if fromStdin {
+		if err := decode(in, &setup); err != nil {
+			return fmt.Errorf("read capture setup: %w", err)
+		}
+		if setup == nil {
+			return errors.New("capture setup must be a JSON object")
+		}
+	}
+	plan, c, scenarios, err := publishCapturePlan(ctx, s, r, project, l, projectHash, setup)
 	if err != nil {
 		return err
 	}
 	if len(scenarios) == 0 {
 		_, err = fmt.Fprintln(out, "No capture scenarios were recorded.")
-		return err
-	}
-	plan, err := buildPlan(ctx, c, l, configHash, scenarios)
-	if err != nil {
-		return err
-	}
-	plan.Approved = approved(s, plan.ID)
-	if err := writeJSON(filepath.Join(s.dir, "capture-plan.json"), plan); err != nil {
 		return err
 	}
 	switch sub {
@@ -125,7 +127,11 @@ func captureCommand(ctx context.Context, s store, r Review, c Config, l LocalCon
 		plan.Approved = true
 	}
 	if !plan.Approved {
-		return errors.New("capture plan needs reviewer approval. Open vire review and choose Approve this plan, or use vire capture approve in a terminal")
+		flag := ""
+		if r.Working {
+			flag = " --working"
+		}
+		return fmt.Errorf("capture plan needs reviewer approval. Open vire review%s and choose Approve this plan, or use vire capture approve%s in a terminal", flag, flag)
 	}
 	lock, err := s.lock("capture")
 	if err != nil {
@@ -136,20 +142,11 @@ func captureCommand(ctx context.Context, s store, r Review, c Config, l LocalCon
 	if err != nil {
 		return err
 	}
-	_, _, currentConfig, err := configs(s.repo)
-	if err != nil {
-		return err
-	}
-	latest, err := scenarioSet(locked, c)
-	if err != nil {
-		return err
-	}
-	lockedPlan, err := planID(currentConfig, plan.Image, latest)
-	if err != nil {
-		return err
-	}
-	if locked.Commits != r.Commits || lockedPlan != plan.ID || !approved(s, plan.ID) {
+	if locked.Commits != r.Commits {
 		return errors.New("capture plan changed while waiting; publish a new plan")
+	}
+	if err := checkCapturePlan(s, locked, plan); err != nil {
+		return err
 	}
 	r = locked
 	seed := ""
@@ -167,8 +164,13 @@ func captureCommand(ctx context.Context, s store, r Review, c Config, l LocalCon
 			return fmt.Errorf("copy test database: %w", err)
 		}
 	}
-	captureConfigID := digest([]byte(configHash + "\x00" + plan.Image))
+	captureConfigID := digest([]byte(plan.ConfigHash + "\x00" + plan.Image))
 	r.AllCapture = r.AllCapture || r.CaptureConfigID != captureConfigID
+	for _, issue := range captureReadiness(s, r, project, projectHash).Missing {
+		if issue.Scenario != "" {
+			r.CaptureDirty = addUnique(r.CaptureDirty, issue.Scenario)
+		}
+	}
 	current := selectScenarios(r, scenarios, c)
 	if len(current) == 0 {
 		_, err = fmt.Fprintln(out, "Capture is up to date.")
@@ -177,9 +179,13 @@ func captureCommand(ctx context.Context, s store, r Review, c Config, l LocalCon
 	results := make(chan sideResult, 2)
 	captureCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
+	captureStore := s
+	if r.Working {
+		captureStore.repo = s.snapshotRepository()
+	}
 	for _, side := range []struct{ name, commit string }{{"before", r.Commits.MergeBase}, {"after", r.Commits.Head}} {
 		go func() {
-			values, err := captureSide(captureCtx, s, side.commit, plan.Image, seed, captureJob{Config: c, Local: l, Scenarios: current, Commit: side.commit})
+			values, err := captureSide(captureCtx, captureStore, side.commit, plan.Image, seed, captureJob{Config: c, Local: l, Scenarios: current, Commit: side.commit})
 			results <- sideResult{side.name, values, err}
 		}()
 	}
@@ -204,13 +210,8 @@ func captureCommand(ctx context.Context, s store, r Review, c Config, l LocalCon
 		if saved.Commits != r.Commits {
 			return errors.New("review moved while capture was running; rerun capture")
 		}
-		latest, err := scenarioSet(*saved, c)
-		if err != nil {
+		if err := checkCapturePlan(s, *saved, plan); err != nil {
 			return err
-		}
-		expect, err := planID(configHash, plan.Image, latest)
-		if err != nil || expect != plan.ID {
-			return errors.New("scenarios changed while capture was running; rerun capture")
 		}
 		for _, e := range evidence {
 			saved.Evidence = slices.DeleteFunc(saved.Evidence, func(old Evidence) bool { return old.ID == e.ID })
@@ -296,8 +297,78 @@ func planID(configHash, image string, scenarios []Scenario) (string, error) {
 	return digest(append([]byte(configHash+"\x00"+image+"\x00"), data...)), nil
 }
 
+func publishCapturePlan(ctx context.Context, s store, r Review, project Config, l LocalConfig, projectHash string, setup captureSetup) (capturePlan, Config, []Scenario, error) {
+	lock, err := s.lock("capture-plan")
+	if err != nil {
+		return capturePlan{}, Config{}, nil, err
+	}
+	defer lock.Close()
+	if setup == nil {
+		saved, err := readPlan(s)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return capturePlan{}, Config{}, nil, err
+		}
+		setup = saved.Setup
+	}
+	c, configHash, err := applyCaptureSetup(project, projectHash, setup)
+	if err != nil {
+		return capturePlan{}, Config{}, nil, err
+	}
+	scenarios, err := scenarioSet(r, c)
+	if err != nil || len(scenarios) == 0 {
+		return capturePlan{}, c, nil, err
+	}
+	plan, err := buildPlan(ctx, c, l, configHash, scenarios)
+	if err != nil {
+		return capturePlan{}, Config{}, nil, err
+	}
+	plan.Setup = setup
+	if len(setup) > 0 {
+		plan.Details["Setup"] = "Proposed for this review."
+	}
+	plan.Approved = approved(s, plan.ID)
+	err = writeJSON(filepath.Join(s.dir, "capture-plan.json"), plan)
+	return plan, c, scenarios, err
+}
+
+func checkCapturePlan(s store, r Review, expected capturePlan) error {
+	published, err := readPlan(s)
+	if err != nil {
+		return err
+	}
+	changed := errors.New("the capture plan changed. Publish and approve the current plan")
+	if published.ID != expected.ID || !approved(s, expected.ID) {
+		return changed
+	}
+	c, _, hash, err := configs(s.repo)
+	if err != nil {
+		return err
+	}
+	c, hash, err = applyCaptureSetup(c, hash, published.Setup)
+	if err != nil {
+		return err
+	}
+	scenarios, err := scenarioSet(r, c)
+	if err != nil {
+		return err
+	}
+	id, err := planID(hash, published.Image, scenarios)
+	if err != nil {
+		return err
+	}
+	if id != expected.ID {
+		return changed
+	}
+	return nil
+}
+
 func buildPlan(ctx context.Context, c Config, l LocalConfig, configHash string, scenarios []Scenario) (capturePlan, error) {
 	p := capturePlan{ConfigHash: configHash, Details: map[string]string{}}
+	for _, scenario := range scenarios {
+		if (scenario.Kind == "web" || scenario.Kind == "http") && !hasCommand(c.Start) {
+			return p, fmt.Errorf("scenario %q needs a startup command. Inspect the project and publish it with vire capture plan --setup", scenario.ID)
+		}
+	}
 	if err := requireLocalDocker(ctx); err != nil {
 		return p, err
 	}
@@ -338,6 +409,11 @@ func buildPlan(ctx context.Context, c Config, l LocalConfig, configHash string, 
 		}
 	}
 	accounts := []string{}
+	for name := range l.Accounts {
+		if _, ok := c.Roles[name]; !ok {
+			return p, fmt.Errorf("capture setup omits role %q from the reviewer's account settings", name)
+		}
+	}
 	for name, role := range c.Roles {
 		mode := l.Accounts[name]
 		if mode == "" {
@@ -345,6 +421,9 @@ func buildPlan(ctx context.Context, c Config, l LocalConfig, configHash string, 
 		}
 		if mode == "create" && len(role.Create.Args) == 0 && len(role.Create.OS) == 0 {
 			return p, fmt.Errorf("role %q needs a configured account creation command", name)
+		}
+		if mode == "create" {
+			p.Details["Create test account · "+name] = commandDescription(role.Create)
 		}
 		if role.Requires2FA && role.TwoFactor != "test-switch" && role.TwoFactor != "totp" {
 			return p, fmt.Errorf("role %q needs a reviewer-provided test-only 2FA switch or a test-account TOTP secret", name)
@@ -385,6 +464,7 @@ func buildPlan(ctx context.Context, c Config, l LocalConfig, configHash string, 
 	p.Details["Checkout"] = "Two disposable Git worktrees. App commands run with project files and test data inside the sandbox."
 	if hasCommand(c.Checkout) {
 		p.Details["Checkout"] = "The project checkout command provisions each exact revision from its Git archive inside the sandbox."
+		p.Details["Provision checkout"] = commandDescription(c.Checkout)
 	}
 	if hasCommand(c.Start) {
 		p.Details["Start app"] = commandDescription(c.Start)
@@ -395,11 +475,6 @@ func buildPlan(ctx context.Context, c Config, l LocalConfig, configHash string, 
 	var writes []string
 	var commands []string
 	for _, scenario := range scenarios {
-		if scenario.Kind == "web" || scenario.Kind == "http" {
-			if len(c.Start.Args) == 0 && len(c.Start.OS) == 0 {
-				return p, fmt.Errorf("scenario %q needs config start", scenario.ID)
-			}
-		}
 		if scenario.Role != "" {
 			if _, ok := c.Roles[scenario.Role]; !ok {
 				return p, fmt.Errorf("scenario %q references unknown role %q", scenario.ID, scenario.Role)
@@ -414,6 +489,11 @@ func buildPlan(ctx context.Context, c Config, l LocalConfig, configHash string, 
 	}
 	if len(c.Prepare) > 0 {
 		writes = append(writes, "Prepare and seed test data")
+		prepare := make([]string, 0, len(c.Prepare))
+		for _, command := range c.Prepare {
+			prepare = append(prepare, commandDescription(command))
+		}
+		p.Details["Prepare test data"] = strings.Join(prepare, " · ")
 	}
 	if len(writes) == 0 {
 		writes = []string{"None declared"}
@@ -482,11 +562,20 @@ func waitForApproval(ctx context.Context, s store, id string) error {
 }
 
 func approvePlan(s store, id string) error {
+	lock, err := s.lock("capture-plan")
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	plan, err := readPlan(s)
 	if err != nil {
 		return err
 	}
-	_, _, hash, err := configs(s.repo)
+	c, _, hash, err := configs(s.repo)
+	if err != nil {
+		return err
+	}
+	_, hash, err = applyCaptureSetup(c, hash, plan.Setup)
 	if err != nil {
 		return err
 	}
@@ -592,8 +681,7 @@ func archiveRevision(ctx context.Context, r repository, commit, path string) err
 	if err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "git", "archive", "--format=tar", commit)
-	cmd.Dir = r.root
+	cmd := r.command(ctx, r.root, "archive", "--format=tar", commit)
 	cmd.Stdout = file
 	err = errors.Join(cmd.Run(), file.Close())
 	if err != nil {

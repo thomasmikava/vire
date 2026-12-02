@@ -1,6 +1,7 @@
 {
   "version":1,"base":"main",
   "visiblePaths":["service.mjs"],
+  "visualPaths":[],
   "start":{"args":["node","service.mjs"]},
   "ready":"/health",
   "clock":"2025-01-15T12:00:00Z"

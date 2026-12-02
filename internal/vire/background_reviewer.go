@@ -20,23 +20,28 @@ import (
 const reviewerPreparationTimeout = 30 * time.Minute
 
 type backgroundReviewer struct {
-	Host       string  `json:"host"`
-	Executable string  `json:"executable"`
-	Session    string  `json:"session,omitempty"`
-	Target     Commits `json:"target"`
-	Phase      string  `json:"phase"`
+	Host          string  `json:"host"`
+	Executable    string  `json:"executable"`
+	Session       string  `json:"session,omitempty"`
+	Target        Commits `json:"target"`
+	Phase         string  `json:"phase"`
+	FollowUpsOnly bool    `json:"followUpsOnly,omitempty"`
 }
 
 func supportedReviewerHost(host string) bool { return host == "codex" || host == "claude" }
 
 func (r backgroundReviewer) valid() bool {
 	switch r.Phase {
-	case "queued", "preparing", "ready", "failed":
+	case "queued", "preparing", "ready", "draft", "failed":
 		return supportedReviewerHost(r.Host) && filepath.IsAbs(r.Executable) && r.Target.Head != "" &&
-			(r.Session == "" || reviewerSessionID(r.Session)) && (r.Phase != "ready" || r.Session != "")
+			(r.Session == "" || reviewerSessionID(r.Session)) && (!r.prepared() || r.Session != "" || r.FollowUpsOnly)
 	default:
 		return false
 	}
+}
+
+func (r backgroundReviewer) prepared() bool {
+	return r.Phase == "ready" || r.Phase == "draft"
 }
 
 func reviewerSessionID(id string) bool {
@@ -44,7 +49,7 @@ func reviewerSessionID(id string) bool {
 		hexID(strings.ReplaceAll(id, "-", ""), 32)
 }
 
-func (h reviewHub) queueReviewer(ctx context.Context, s store, host string, target Commits, noOpen bool, out io.Writer) error {
+func (h reviewHub) queueReviewer(ctx context.Context, s store, host string, target Commits, noOpen, followUpsOnly bool, out io.Writer) error {
 	page, err := s.lock("page")
 	if err != nil {
 		return err
@@ -64,7 +69,7 @@ func (h reviewHub) queueReviewer(ctx context.Context, s store, host string, targ
 	if err != nil {
 		return err
 	}
-	if err := h.scheduleReviewer(s, host, target); err != nil {
+	if err := h.scheduleReviewer(s, host, target, followUpsOnly); err != nil {
 		return err
 	}
 	if err := stopLegacyReview(s); err != nil {
@@ -73,7 +78,7 @@ func (h reviewHub) queueReviewer(ctx context.Context, s store, host string, targ
 	return openReviewURL(base+reviewPath(reviewRouteID(s)), noOpen, out)
 }
 
-func (h reviewHub) scheduleReviewer(s store, host string, target Commits) error {
+func (h reviewHub) scheduleReviewer(s store, host string, target Commits, followUpsOnly bool) error {
 	lock, err := h.connectionLock(s)
 	if err != nil {
 		return err
@@ -99,11 +104,19 @@ func (h reviewHub) scheduleReviewer(s store, host string, target Commits) error 
 		connection.Reviewer = &backgroundReviewer{Host: host, Executable: executable}
 	}
 	reviewer := connection.Reviewer
-	if reviewer.Target == target && reviewer.Phase != "failed" {
+	if reviewer.Target == target && reviewer.FollowUpsOnly == followUpsOnly &&
+		reviewer.Phase != "failed" && (!followUpsOnly || connection.Outcome != "failed") {
 		return nil
 	}
+	if reviewer.FollowUpsOnly != followUpsOnly && reviewer.Target.Head != "" {
+		connection.ID = token()
+	}
 	reviewer.Target = target
+	reviewer.FollowUpsOnly = followUpsOnly
 	reviewer.Phase = "queued"
+	if followUpsOnly {
+		reviewer.Phase = "ready"
+	}
 	connection.Question = ""
 	connection.Outcome = ""
 	connection.Attempts = 0
@@ -127,7 +140,7 @@ func (h reviewHub) prepareReviewer(ctx context.Context, s store, connection agen
 		defer running.Close()
 		run, cancel := context.WithTimeout(ctx, reviewerPreparationTimeout)
 		defer cancel()
-		err := h.runReviewer(run, s, connection)
+		err := h.runReviewer(run, s, connection, reviewerPreparationPrompt(s.branch), "")
 		if err := h.finishPreparation(s, connection, ctx.Err() != nil, err); err != nil {
 			fmt.Fprintln(os.Stderr, "Vire reviewer:", err)
 		}
@@ -154,19 +167,28 @@ func (r backgroundReviewer) command(prompt string) []string {
 func reviewerPreparationPrompt(branch string) string {
 	name, _ := json.Marshal(branch)
 	return "Prepare the Vire behavior review for branch " + string(name) + " in this repository. " +
-		"You are the dedicated background reviewer. Read the installed Vire review skill and follow its Prepare a review section, including the independent check and capture approval. " +
+		"You are preparing a review that the user explicitly delegated. Read the installed Vire review skill and follow its preparation steps, including the independent check and capture approval. " +
 		"Use --no-open for review URLs. Record what you can verify and any blocked steps in Vire. " +
 		"Keep application source files untouched. Do not start a second Vire reviewer or wait for feedback in this turn."
 }
 
 func reviewerFollowUpPrompt(branch string) string {
 	name, _ := json.Marshal(branch)
-	return "A reviewer posted a question in the Vire review for branch " + string(name) + " in this repository. " +
-		"Use the Vire feedback skill to answer queued questions for this branch. Claim each question with vire inbox and post its answer with vire reply. " +
-		"Keep application source files untouched. Finish this turn when the question inbox is empty."
+	return "Handle follow-up feedback in the saved Vire review for branch " + string(name) + " in this repository. " +
+		"Use the Vire feedback skill. Claim each item with vire inbox and send its result with vire reply. " +
+		"For a find-lines event, inspect the saved file diff with vire lines, then submit JSON using vire reply --lines. " +
+		"Answer questions without editing code. Carry out explicitly requested fixes only on the matching checkout and report the outcome. " +
+		"Finish this turn when the inbox is empty."
 }
 
 func (h reviewHub) reviewPrompt(s store, task string) (string, error) {
+	review, err := s.read()
+	if err != nil {
+		return "", fmt.Errorf("load reviewer task: %w", err)
+	}
+	if review.Working {
+		task += "\n\nThis review uses an existing working-tree snapshot. Add --working to the branch commands in the skill, including capture and feedback. Keep the saved snapshot fixed during this turn."
+	}
 	instructions, err := h.reviewInstructions(s.repo.root)
 	if err != nil {
 		return "", fmt.Errorf("load AI review instructions: %w", err)
@@ -196,9 +218,9 @@ func dedicatedReviewerEnv(env []string) []string {
 	return append(clean, "VIRE_BACKGROUND_REVIEWER=1")
 }
 
-func (h reviewHub) runReviewer(ctx context.Context, s store, connection agentConnection) error {
+func (h reviewHub) runReviewer(ctx context.Context, s store, connection agentConnection, task, event string) error {
 	reviewer := connection.Reviewer
-	prompt, err := h.reviewPrompt(s, reviewerPreparationPrompt(s.branch))
+	prompt, err := h.reviewPrompt(s, task)
 	if err != nil {
 		return err
 	}
@@ -206,6 +228,9 @@ func (h reviewHub) runReviewer(ctx context.Context, s store, connection agentCon
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = s.repo.root
 	cmd.Env = append(dedicatedReviewerEnv(cmd.Environ()), "VIRE_REVIEW_BRANCH="+s.branch, "VIRE_REVIEW_ROOT="+s.repo.root)
+	if event != "" {
+		cmd.Env = append(cmd.Env, "VIRE_WAKE_EVENT="+event)
+	}
 	configureProcess(cmd, false)
 	cmd.Cancel = func() error { return stopProcess(cmd) }
 	cmd.WaitDelay = time.Second
@@ -319,6 +344,8 @@ func (h reviewHub) finishPreparation(s store, started agentConnection, interrupt
 		reviewer.Phase = "queued"
 	case result != nil || err != nil || reviewer.Session == "" || review.Summary == "" || review.Commits != reviewer.Target:
 		reviewer.Phase = "failed"
+	case s.reviewReadiness(review).Status == "draft":
+		reviewer.Phase = "draft"
 	default:
 		reviewer.Phase = "ready"
 	}

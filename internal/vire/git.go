@@ -18,7 +18,8 @@ import (
 	"unicode"
 )
 
-type repository struct{ root, checkout string }
+type repository struct{ root, checkout, alternateObjects string }
+type gitWorktree struct{ path, branch, head string }
 
 func openRepo(cwd string) (repository, error) {
 	temp := repository{root: cwd}
@@ -27,13 +28,12 @@ func openRepo(cwd string) (repository, error) {
 		return repository{}, err
 	}
 	temp.checkout = trimLine(path)
-	worktrees, err := temp.git("worktree", "list", "--porcelain", "-z")
+	worktrees, err := temp.worktrees()
 	if err != nil {
 		return repository{}, err
 	}
-	first, _, _ := strings.Cut(string(worktrees), "\x00")
-	if root, ok := strings.CutPrefix(first, "worktree "); ok {
-		temp.root = root
+	if len(worktrees) > 0 {
+		temp.root = worktrees[0].path
 	}
 	return temp, nil
 }
@@ -49,8 +49,16 @@ func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+func (r repository) command(ctx context.Context, dir string, args ...string) *exec.Cmd {
+	cmd := gitCommand(ctx, dir, args...)
+	if r.alternateObjects != "" {
+		cmd.Env = append(cmd.Env, "GIT_ALTERNATE_OBJECT_DIRECTORIES="+alternateObjectPath(r.alternateObjects))
+	}
+	return cmd
+}
+
 func (r repository) gitAt(dir string, args ...string) ([]byte, error) {
-	cmd := gitCommand(context.Background(), dir, args...)
+	cmd := r.command(context.Background(), dir, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
@@ -76,16 +84,39 @@ func (r repository) branch(ref string) (string, error) {
 	return trimLine(value), nil
 }
 
-func (r repository) reviewCheckout(branch, head string) (repository, bool) {
+func (r repository) worktrees() ([]gitWorktree, error) {
 	out, err := r.git("worktree", "list", "--porcelain", "-z")
 	if err != nil {
-		return repository{}, false
+		return nil, err
 	}
+	var result []gitWorktree
 	for _, entry := range strings.Split(string(out), "\x00\x00") {
 		fields := strings.Split(entry, "\x00")
 		path, ok := strings.CutPrefix(fields[0], "worktree ")
-		if ok && slices.Contains(fields, "branch refs/heads/"+branch) && slices.Contains(fields, "HEAD "+head) {
-			return repository{root: path, checkout: path}, true
+		if !ok {
+			continue
+		}
+		tree := gitWorktree{path: path}
+		for _, field := range fields[1:] {
+			if branch, ok := strings.CutPrefix(field, "branch refs/heads/"); ok {
+				tree.branch = branch
+			} else if head, ok := strings.CutPrefix(field, "HEAD "); ok {
+				tree.head = head
+			}
+		}
+		result = append(result, tree)
+	}
+	return result, nil
+}
+
+func (r repository) reviewCheckout(branch, head string) (repository, bool) {
+	worktrees, err := r.worktrees()
+	if err != nil {
+		return repository{}, false
+	}
+	for _, tree := range worktrees {
+		if tree.branch != "" && tree.branch == branch && (head == "" || tree.head == head) {
+			return repository{root: tree.path, checkout: tree.path}, true
 		}
 	}
 	return repository{}, false
@@ -132,20 +163,34 @@ type Hunk struct {
 	UserVisible bool   `json:"userVisible"`
 }
 
-type gitPath struct{ change, current, previous string }
+type gitPath struct {
+	change, current, previous, fingerprint string
+	before, after                          gitFileVersion
+}
+
+type gitFileVersion struct{ mode, object string }
 
 var reviewDiffArgs = []string{"--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--diff-algorithm=myers"}
 
 func (r repository) diffPaths(refs []string) ([]gitPath, error) {
-	listArgs := append(slices.Clone(reviewDiffArgs), "--name-status", "-z")
+	listArgs := append(slices.Clone(reviewDiffArgs), "--raw", "--no-abbrev", "-z")
 	names, err := r.git(append(listArgs, refs...)...)
 	if err != nil {
 		return nil, err
 	}
 	var paths []gitPath
 	fields := strings.Split(strings.TrimSuffix(string(names), "\x00"), "\x00")
-	for i := 0; i+1 < len(fields); {
-		path := gitPath{change: fields[i], current: fields[i+1]}
+	for i := 0; i < len(fields) && fields[i] != ""; {
+		metadata := fields[i]
+		record := strings.Fields(metadata)
+		if len(record) != 5 || i+1 >= len(fields) {
+			return nil, errors.New("incomplete Git file record")
+		}
+		path := gitPath{
+			change: record[4], current: fields[i+1],
+			before: gitFileVersion{strings.TrimPrefix(record[0], ":"), record[2]},
+			after:  gitFileVersion{record[1], record[3]},
+		}
 		i += 2
 		if strings.HasPrefix(path.change, "R") || strings.HasPrefix(path.change, "C") {
 			if i >= len(fields) {
@@ -153,6 +198,10 @@ func (r repository) diffPaths(refs []string) ([]gitPath, error) {
 			}
 			path.previous, path.current = path.current, fields[i]
 			i++
+		}
+		if len(refs) == 2 {
+			// Git's raw record includes both modes, full object IDs, and the change type.
+			path.fingerprint = digest([]byte(strings.Join([]string{metadata, path.previous, path.current}, "\x00")))
 		}
 		paths = append(paths, path)
 	}
@@ -213,7 +262,7 @@ func (r repository) readWorktreeFile(name string, limit int64) (fs.FileMode, []b
 }
 
 func untrackedHunks(count map[string]int, name string, mode fs.FileMode, content []byte, patterns []string) []Hunk {
-	path := gitPath{"A", name, ""}
+	path := gitPath{change: "A", current: name}
 	if !mode.IsRegular() {
 		return []Hunk{makeHunk(count, path, "Added "+mode.String(), patterns, true)}
 	}

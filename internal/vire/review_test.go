@@ -123,8 +123,8 @@ func TestFingerprintAndFeedbackSurviveCommitAndRebase(t *testing.T) {
 }
 
 func TestHunkFingerprintIgnoresLineNumbersWhitespaceAndCRLF(t *testing.T) {
-	old := makeHunk(map[string]int{}, gitPath{"M", "views/a", ""}, "@@ -3 +3 @@\n-old label\n+new label\n", nil, false)
-	moved := makeHunk(map[string]int{}, gitPath{"M", "views/a", ""}, "@@ -12 +22 @@\r\n-  old label \r\n+new\tlabel\r\n", nil, false)
+	old := makeHunk(map[string]int{}, gitPath{change: "M", current: "views/a"}, "@@ -3 +3 @@\n-old label\n+new label\n", nil, false)
+	moved := makeHunk(map[string]int{}, gitPath{change: "M", current: "views/a"}, "@@ -12 +22 @@\r\n-  old label \r\n+new\tlabel\r\n", nil, false)
 	if old.ID != moved.ID || old.Fingerprint != moved.Fingerprint {
 		t.Fatalf("fingerprint changed: %s vs %s", old.ID, moved.ID)
 	}

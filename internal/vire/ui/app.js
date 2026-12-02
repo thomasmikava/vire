@@ -11,18 +11,22 @@ const reviewsRoot = staticReview ? null : reviewRootURL();
 const reviewBase = reviewsRoot && new URL(reviewPagePath.slice(1), reviewsRoot);
 const cleanReviewLinks = location.pathname === reviewPagePath;
 const arr = value => value || [];
-const KINDS = ["behavior", "decision", "data", "state", "architecture", "not-verified"];
-const KIND_LABEL = { behavior: "Behavior", decision: "Decision", data: "Data", state: "State", architecture: "Architecture", "not-verified": "Not verified" };
+const KINDS = ["finding", "behavior", "decision", "data", "state", "architecture", "not-verified"];
+const KIND_LABEL = { finding: "Finding", behavior: "Behavior", decision: "Decision", data: "Data", state: "State", architecture: "Architecture", "not-verified": "Not verified" };
 const STATES = ["empty", "loading", "error", "no permission", "very long text", "many items", "narrow width", "other languages", "right-to-left"];
 const PATH = {
   approve: "M4.5 10.5l3.6 3.6L15.5 6.5",
   question: "M7.2 7.4a2.9 2.9 0 1 1 4 2.7c-.8.4-1.2.9-1.2 1.8v.4M10 15.6v.1",
   change: "M12.6 4.4l3 3L7.3 15.7H4.3v-3z",
   flag: "M5 17.5V3M5 3.5h9.5l-2 3.6 2 3.6H5",
+  warning: "M9 3.8 2.7 14.7a1.2 1.2 0 0 0 1 1.8h12.6a1.2 1.2 0 0 0 1-1.8L11 3.8a1.2 1.2 0 0 0-2 0zM10 8v3m0 2.6v.1",
   clock: "M10 3a7 7 0 1 0 0 14a7 7 0 1 0 0-14M10 6.5V10l2.5 2",
+  left: "M12.5 5l-5 5 5 5",
   right: "M7.5 5l5 5-5 5",
   down: "M5 7.5l5 5 5-5",
   arrow: "M4 10h12M11 5l5 5-5 5",
+  external: "M11 3h6v6M17 3l-8 8M8 5H4v11h11v-4",
+  square: "M4 4h12v12H4z",
   search: "M12.5 12.5 17 17M14 8.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0Z",
   close: "M5 5l10 10M15 5 5 15",
   more: "M5 10h.01M10 10h.01M15 10h.01",
@@ -35,6 +39,7 @@ const PATH = {
   api: "M7 6l-4 4 4 4M13 6l4 4-4 4",
   data: "M4 5.5c0-1.4 2.7-2.5 6-2.5s6 1.1 6 2.5v9c0 1.4-2.7 2.5-6 2.5s-6-1.1-6-2.5zM4 5.5c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5",
   message: "M3 5h14v9H8l-4 3v-3H3z",
+  notes: "M4 3h12v10l-4 4H4zM12 17v-4h4M7 7h6M7 10h6",
   copy: "M7 7h10v10H7zM13 4V3H3v10h1",
   other: "M10 5v10M5 10h10",
   flow: "M3 6h6v8H3zM11 10h6M14 7l3 3-3 3",
@@ -43,10 +48,13 @@ const PATH = {
   sun: "M10 2v2m0 12v2M2 10h2m12 0h2M4.3 4.3l1.4 1.4m8.6 8.6 1.4 1.4m0-11.4-1.4 1.4m-8.6 8.6-1.4 1.4M13.5 10a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z",
   moon: "M17 11.6A7.2 7.2 0 0 1 8.4 3a7.2 7.2 0 1 0 8.6 8.6Z"
 };
-const TONE = { approve: "var(--approval-fill)", question: "var(--question-fill)", change: "var(--change-fill)" };
-const WORD = { approve: "Approved", question: "Question posted", change: "Change requested" };
-const ACTION = { approve: "approve", question: "question", change: "suggest" };
-const VERDICT = { approve: "approve", question: "question", suggest: "change" };
+const TONE = { approve: "var(--approval-fill)", question: "var(--question-fill)", change: "var(--change-fill)",
+  "request-fix": "var(--change-fill)", "accept-risk": "var(--approval-fill)" };
+const WORD = { approve: "Approved", question: "Question posted", change: "Change requested",
+  "request-fix": "Fix requested", "accept-risk": "Risk accepted" };
+const ACTION = { approve: "approve", question: "question", change: "suggest", "request-fix": "request-fix", "accept-risk": "accept-risk" };
+const VERDICT = { approve: "approve", question: "question", suggest: "change", "request-fix": "request-fix", "accept-risk": "accept-risk" };
+const FINDING_DECISIONS = new Set(["request-fix", "accept-risk"]);
 const STATUS_WORD = { new: "New", changed: "Changed", same: "Same" };
 const EFFECT_WORD = { api: "API", data: "Data", message: "Message", other: "Effect" };
 
@@ -57,13 +65,14 @@ const TURN_COST = 48;
 const FLOW_ZOOM_MIN = 80, FLOW_ZOOM_MAX = 200, FLOW_ZOOM_STEP = 10;
 const FLOW_LABEL_GAP = 7;
 const flowLabelLayouts = new WeakMap();
+const narrowFlow = window.matchMedia("(max-width: 620px)");
 
 const S = {
-  view: "summary", frame: new Map(), flowZoom: new Map(), mode: "pair", swipe: 50, showEarlier: false, details: false, railOpen: false,
+  view: "summary", changes: false, frame: new Map(), fullText: new Set(), flowZoom: new Map(), mode: "pair", swipe: 50, showEarlier: false, details: false, railOpen: false,
   code: null, codeFile: null,
   compose: null, draft: "", marking: false, box: null, step: null, journey: null, full: false, sending: false, reopen: new Set()
 };
-let review, etag, planState, toastTimer;
+let review, etag, planState, activeToast;
 let agentState = { listening: false };
 
 function reviewRootURL() {
@@ -177,16 +186,62 @@ function initTheme() {
   button.hidden = false;
 }
 
-function toast(message) {
-  $("toast").textContent = message;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { $("toast").textContent = ""; }, 4800);
+function toast(message, { problem = false } = {}) {
+  const focused = document.activeElement;
+  const replacingFocusedToast = activeToast?.notice.contains(focused);
+  const returnFocus = replacingFocusedToast ? activeToast.returnFocus : focused;
+  const focusKey = returnFocus?.dataset.focus;
+  const dialog = focused?.closest("dialog[open]") || Array.from(document.querySelectorAll("dialog[open]")).at(-1);
+  activeToast?.dismiss();
+
+  let timer;
+  const text = el("p", { class: "toast-message", role: problem ? "alert" : "status" });
+  const close = btn(icon("close", 16, 1.8), () => dismiss(true), {
+    class: "btn icon toast-close", "aria-label": "Dismiss notification", title: "Dismiss notification"
+  });
+  const notice = el("div", { id: "toast", class: "toast" + (problem ? " problem" : ""),
+    onpointerenter: pause, onpointerleave: resume, onfocusin: pause, onfocusout: () => queueMicrotask(resume) },
+    problem && icon("warning", 17, 1.7, { class: "toast-warning" }), text, close);
+  activeToast = { notice, dismiss, returnFocus };
+  (dialog || document.body).append(notice);
+  dialog?.addEventListener("close", closeWithDialog);
+  requestAnimationFrame(() => { if (notice.isConnected) text.textContent = message; });
+  if (replacingFocusedToast) close.focus({ preventScroll: true });
+  resume();
+
+  function pause() { clearTimeout(timer); }
+
+  function resume() {
+    pause();
+    if (activeToast?.notice === notice && !notice.matches(":hover, :focus-within")) timer = setTimeout(dismiss, 4800);
+  }
+
+  function closeWithDialog() { dismiss(); }
+
+  function dismiss(restoreFocus = false) {
+    pause();
+    dialog?.removeEventListener("close", closeWithDialog);
+    if (activeToast?.notice !== notice) return;
+    const shouldRestore = restoreFocus && notice.contains(document.activeElement);
+    activeToast = null;
+    notice.remove();
+    if (shouldRestore) {
+      const target = returnFocus?.isConnected && returnFocus !== document.body ? returnFocus :
+        focusKey && (dialog || document).querySelector(`[data-focus="${CSS.escape(focusKey)}"]`);
+      (target || dialog?.querySelector(".dialog-close") || $("content")).focus({ preventScroll: true });
+    }
+  }
 }
 async function post(path, body) {
   const response = await fetch(reviewResource(path), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  if (!response.ok) throw new Error((await response.text()) || response.statusText);
+  if (!response.ok) throw Object.assign(new Error((await response.text()).trim() || response.statusText), { status: response.status });
 }
-async function refresh() {
+let liveRefresh = Promise.resolve();
+function refresh() {
+  liveRefresh = liveRefresh.then(readLiveReview, readLiveReview);
+  return liveRefresh;
+}
+async function readLiveReview() {
   const firstRender = !review;
   const res = await fetch(reviewResource("api"), { headers: etag ? { "If-None-Match": etag } : {} });
   let changed = false;
@@ -215,7 +270,7 @@ const cardById = id => cards().find(card => card.id === id);
 const rank = card => { const i = KINDS.indexOf(card.kind); return i < 0 ? KINDS.length : i; };
 const sortCards = list => list.slice().sort((a, b) => rank(a) - rank(b));
 const isTodo = card => card.change !== "removed" && card.round > review.reviewedRound;
-const todoCards = () => sortCards(cards().filter(isTodo));
+const todoCards = () => orderedReviewCards(cards().filter(isTodo));
 const earlierCards = () => sortCards(cards().filter(card => !isTodo(card)));
 const decidable = card => card && !staticReview && card.change !== "pending" && card.change !== "removed";
 function undeclaredKeys() { return new Set(arr(review.undeclared).map(f => f.key)); }
@@ -238,7 +293,7 @@ function itemById(id) {
 function framesFor(item) {
   const frames = [];
   for (const e of item.sweep ? [item.sweep] : evidenceFor(item)) {
-    if (e.text) frames.push({ kind: "http", key: e.id, e, title: e.title, label: e.text.label, before: e.text.before, after: e.text.after });
+    if (e.text) frames.push({ kind: "text", key: e.id, e, title: e.title, label: e.text.label, before: e.text.before, after: e.text.after });
     arr(e.shots).forEach((shot, i) => frames.push({ kind: "shot", key: e.id + "#" + (i + 1), e, n: i + 1,
       title: shot.title || e.title, before: shot.before, after: shot.after, diff: shot.highlight, px: shot.changedPixels }));
     if (!e.text && !arr(e.shots).length) frames.push({ kind: "missing", key: e.id, e, title: e.title });
@@ -250,33 +305,57 @@ function framesFor(item) {
 function feedbackFor(card) { return arr(review.feedback).filter(f => f.card === card.id); }
 function verdictOf(card, { includeReopened = false } = {}) {
   if (!card || !card.revision || (!includeReopened && S.reopen.has(card.id))) return null;
-  const rows = feedbackFor(card).filter(f => f.revision === card.revision);
+  const rows = feedbackFor(card).filter(f => f.revision === card.revision &&
+    (f.action === "question" || (card.kind === "finding") === FINDING_DECISIONS.has(f.action)));
   const f = rows.findLast(row => row.action !== "question") || rows.at(-1);
   return f ? { kind: VERDICT[f.action] || "question", f } : null;
 }
-function questionStatus(question) {
-  if (question.answer) return ["question-answered", "Answered"];
-  if (agentState.answering === question.id) return ["", "Picked up by agent"];
+function reviewDecision(card, options) {
+  const v = verdictOf(card, options);
+  return card.kind === "finding" && !FINDING_DECISIONS.has(v?.kind) ? null : v;
+}
+function findingStatus(card) {
+  if (card.change === "pending") return "Waiting for an update";
+  if (card.change === "removed") return "Removed";
+  const v = reviewDecision(card);
+  return v ? WORD[v.kind] : "Needs decision";
+}
+function pendingFindings() {
+  return orderedReviewCards(cards().filter(card =>
+    card.kind === "finding" && card.change !== "removed" && card.change !== "pending" && !reviewDecision(card)));
+}
+const verdictIcon = kind => kind === "request-fix" ? "change" : kind === "accept-risk" ? "flag" : kind;
+const isChangeRequest = feedback => feedback.action === "suggest" || feedback.action === "request-fix";
+const isWebFollowUp = feedback => feedback.action === "question" || (isChangeRequest(feedback) && Boolean(feedback.commits));
+
+function feedbackStatus(feedback) {
+  if (feedback.answer) return ["question-answered", feedback.action === "question" ? "Answered" : "Agent replied"];
+  if (!isWebFollowUp(feedback)) return ["", "Saved"];
+  if (agentState.answering === feedback.id) return ["", "Picked up by agent"];
   if (agentState.listening || agentState.answering || agentState.wake === "ready") return ["", "Queued"];
   if (agentState.wake === "waking") return ["", "Waking agent"];
   if (agentState.wake === "notified") return ["", "Agent notified"];
   return ["question-disconnected", agentState.wake === "failed" ? "Agent wake failed" : "No agent connected"];
 }
-function questionDeliveryHint() {
+function feedbackDeliveryHint() {
   if (agentState.listening || agentState.answering) return "Agent connected";
-  if (agentState.reviewer === "queued" || agentState.reviewer === "preparing") return "The background reviewer will pick up questions after preparing the review.";
-  return "Vire will notify the agent about new questions.";
+  if (agentState.reviewer === "queued" || agentState.reviewer === "preparing") return "The agent will pick up feedback after the review is ready.";
+  return "Vire will notify the agent when you send this.";
 }
-function agentConnectionPrompt({ pending = 0, composing = false } = {}) {
+function agentConnectionPrompt({ pending = 0, composing = false, lines = false } = {}) {
   if (agentState.listening || agentState.answering || (agentState.wake && agentState.wake !== "failed")) return null;
   const preparationFailed = agentState.reviewer === "failed";
   const branch = JSON.stringify(review.branch);
-  const prompt = preparationFailed ? "Continue the Vire review for branch " + branch +
-    " in this repo. Use the Vire review skill to finish preparing the review and pick up saved questions." :
-    "Connect to the Vire review for branch " + branch +
-    " in this repo. Use the Vire review skill to pick up saved questions and listen for follow-ups.";
+  const task = review.working ? "working-tree Vire review" : "Vire review";
+  const prompt = (preparationFailed ? "Continue the " + task + " for branch " + branch +
+    " in this repo. Use the Vire review skill to finish preparing the review and connect a follow-up agent." :
+    "Connect to the " + task + " for branch " + branch +
+    " in this repo. Follow “Connect a separate agent for web feedback” in the Vire review skill to pick up " +
+    (lines ? "the saved request to find exact lines using vire inbox." : "saved questions and change requests.")) +
+    (review.working ? " Use --working for the Vire commands." : "");
   const preview = el("p", { class: "agent-prompt-text" }, prompt);
-  const details = composing && el("details", { class: "agent-prompt-preview" }, el("summary", {}, "View prompt"), preview);
+  const compact = composing || lines;
+  const details = compact && el("details", { class: "agent-prompt-preview" }, el("summary", {}, "View prompt"), preview);
   const copyLabel = [icon("copy", 16, 1.7), "Copy prompt"];
   let copyTimer;
   const action = btn(copyLabel, async () => {
@@ -299,31 +378,33 @@ function agentConnectionPrompt({ pending = 0, composing = false } = {}) {
         toast("Select the prompt to copy it.");
       }
     }
-  }, { class: "btn big yellow", "data-focus": "copy-agent-prompt" });
-  const lead = pending ? (pending === 1 ? "1 question is waiting. " : pending + " questions are waiting. ") :
-    composing ? "Your question will be saved. " : "";
-  const directions = composing ? "Paste the copied prompt into this project’s AI chat." :
-    "Copy the prompt, then paste it into the AI chat for this project. Replies appear in Vire.";
+  }, { class: "btn big yellow", "data-focus": lines ? "diff:line-agent" : "copy-agent-prompt" });
+  const lead = pending ? (pending === 1 ? "1 item needs a reply. " : pending + " items need a reply. ") :
+    composing ? "Your message will be saved. " : "";
+  const directions = lines ? "The request is saved. Copy the prompt into this project’s AI chat to continue." :
+    composing ? "Paste the copied prompt into this project’s AI chat." :
+      "Copy the prompt, then paste it into the AI chat for this project. Replies appear in Vire.";
   const title = preparationFailed ? "Background reviewer paused" : agentState.wake === "failed" ? "Reconnect your AI agent" : "Connect your AI agent";
-  return el("section", { class: "agent-prompt" + (composing ? " compact" : ""), "aria-labelledby": "agent-prompt-title" },
+  const headingID = lines ? "line-agent-prompt-title" : "agent-prompt-title";
+  return el("section", { class: "agent-prompt" + (compact ? " compact" : ""), "aria-labelledby": headingID },
     el("div", { class: "agent-prompt-heading" }, el("span", { class: "agent-prompt-icon" }, icon("message", 18, 1.8)),
-      el("div", {}, el(pending || preparationFailed ? "h2" : "h3", { id: "agent-prompt-title" }, title),
+      el("div", {}, el(pending || preparationFailed ? "h2" : "h3", { id: headingID }, title),
         el("p", { id: composing ? "question-delivery" : null }, lead, directions))),
     action, details || preview);
 }
-function progress() {
-  const list = todoCards().filter(card => card.change !== "pending");
+function progress(items = todoCards()) {
+  const list = items.filter(card => card.change !== "pending");
   const reviewed = list.filter(card => verdictOf(card, { includeReopened: true }));
-  return { total: list.length, done: reviewed.filter(card => !S.reopen.has(card.id)).length, started: reviewed.length > 0 };
+  return { total: list.length, done: reviewed.filter(card => reviewDecision(card)).length, started: reviewed.length > 0 };
 }
 function allItemIds() {
   return [...todoCards(), ...earlierCards(), ...sweepItems()].map(item => item.id);
 }
 function nextUndecided(fromId) {
-  const ids = todoCards().filter(card => card.change !== "pending").map(card => card.id);
-  const i = ids.indexOf(fromId);
-  const rest = i < 0 ? ids : ids.slice(i + 1).concat(ids.slice(0, i));
-  return rest.find(id => !verdictOf(cardById(id))) || null;
+  const queue = [...pendingFindings(), ...todoCards().filter(card => card.kind !== "finding" && card.change !== "pending")];
+  const i = queue.findIndex(card => card.id === fromId);
+  const rest = i < 0 ? queue : queue.slice(i + 1).concat(queue.slice(0, i));
+  return rest.find(card => !reviewDecision(card))?.id || null;
 }
 function nextItem(fromId) {
   const undecided = nextUndecided(fromId);
@@ -367,21 +448,24 @@ function resolveShot(ref) {
 function stepInfo(j, step) {
   const shots = arr(step.shots).map(resolveShot).filter(Boolean);
   const effects = arr(j.effects).filter(e => e.step === step.id);
-  const count = new Set([...arr(step.cards), ...effects.map(e => e.card)].filter(cardById)).size;
+  const linkedCards = [...new Set([...arr(step.cards), ...effects.map(e => e.card)])].map(cardById).filter(Boolean);
+  const findings = linkedCards.filter(card => card.kind === "finding" && card.change !== "removed");
+  const count = linkedCards.filter(card => card.kind !== "finding").length;
   const outcomes = effects.filter(e => !cardById(e.card)).length;
   const linked = Boolean(step.journey && journeys().some(x => x.id === step.journey));
   const reviewItems = count ? count + (count === 1 ? " review item" : " review items") : "";
   const otherOutcomes = outcomes ? outcomes + (outcomes === 1 ? " outcome" : " outcomes") : "";
+  const findingCue = findings.length ? findings.length + (findings.length === 1 ? " finding" : " findings") : "";
   let status;
   if (step.new) status = "new";
   else if (shots.some(s => s.shot.changedPixels > 0)) status = "changed";
   else if (shots.length) status = "same";
   else if (arr(step.cards).length || effects.length) status = "changed";
   else status = "same";
-  return { step, shots, effects, status, reviewItems, otherOutcomes, linked, noShot: !j.map && status !== "same" && !shots.length };
+  return { step, shots, effects, findings, findingCue, status, reviewItems, otherOutcomes, linked, noShot: !j.map && status !== "same" && !shots.length };
 }
 
-function layout(j) {
+function layout(j, compact = false) {
   const info = new Map(arr(j.steps).map(step => [step.id, stepInfo(j, step)]));
   const next = new Map(), prev = new Map();
   for (const m of arr(j.moves)) if (m.main) { next.set(m.from, m.to); prev.set(m.to, m.from); }
@@ -455,6 +539,14 @@ function layout(j) {
     place({ id: step.id, info: info.get(step.id) }, row, col++);
   }
   for (const m of moves) { m.a = owner.get(m.from); m.b = owner.get(m.to); }
+  const seen = new Set();
+  const links = [...moves.filter(m => m.main), ...moves.filter(m => !m.main)].filter(m => {
+    const id = JSON.stringify([m.a, m.b, m.label]);
+    if (m.a === m.b || seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+  if (compact) return { nodes, byId, edges: links };
 
   const cols = Math.max(...nodes.map(n => n.col)) + 1;
   const colW = Array.from({ length: cols }, (_, c) => Math.max(PILL_W, ...nodes.filter(n => n.col === c).map(n => n.pill ? PILL_W : NODE_W)));
@@ -486,15 +578,10 @@ function layout(j) {
 
   const gutters = [9, width - 9];
   for (let c = 1; c < cols; c++) gutters.push(colX[c] - GAP * .25, colX[c] - GAP * .5, colX[c] - GAP * .75);
-  const edges = [];
-  const seen = new Set(), occupied = [];
+  const edges = [], occupied = [];
   const horizontal = (n, side, offset = 0) => [n.x + (side > 0 ? n.w : 0), n.y + n.h / 2 + offset];
   const vertical = (n, side, offset = 0) => [n.x + n.w / 2 + offset, n.y + (side > 0 ? n.h : 0)];
-  for (const m of [...moves.filter(m => m.main), ...moves.filter(m => !m.main)]) {
-    if (m.a === m.b) continue;
-    const id = JSON.stringify([m.a, m.b, m.label]);
-    if (seen.has(id)) continue;
-    seen.add(id);
+  for (const m of links) {
     const a = byId.get(m.a), b = byId.get(m.b);
     let best, bestCost = Infinity;
     const consider = (points, portCost = 0) => {
@@ -699,7 +786,8 @@ function readReviewLocation() {
     if (at > 0 && Number.isInteger(zoom) && zoom >= FLOW_ZOOM_MIN && zoom <= FLOW_ZOOM_MAX) S.flowZoom.set(value.slice(0, at), zoom);
   }
   Object.assign(S, {
-    view, journey: params.get("flow"), step: params.get("step"), full: params.get("expanded") === "1",
+    view, changes: view === "summary" && params.get("view") === "changes",
+    journey: params.get("flow"), step: params.get("step"), full: params.get("expanded") === "1",
     code: ["all", "item"].includes(params.get("files")) ? params.get("files") : null, codeFile: params.get("file"),
     mode: mode === "swipe" || mode === "diff" ? mode : "pair",
     swipe: Number.isInteger(divider) && divider >= 0 && divider <= 100 ? divider : 50,
@@ -714,11 +802,11 @@ function readReviewLocation() {
 
 function writeReviewLocation(method = "replaceState") {
   const url = new URL(location.href);
-  const view = S.view !== "summary";
+  const hasItem = S.view !== "summary";
   const values = {
-    item: view && S.view, flow: S.journey, step: S.step, expanded: S.full && "1",
-    evidence: view && S.frame.get(S.view), compare: S.mode !== "pair" && S.mode,
-    divider: S.swipe !== 50 && String(S.swipe), details: view && cardById(S.view) && (S.details ? "1" : "0"),
+    item: hasItem && S.view, view: !hasItem && S.changes && "changes", flow: S.journey, step: S.step, expanded: S.full && "1",
+    evidence: hasItem && S.frame.get(S.view), compare: S.mode !== "pair" && S.mode,
+    divider: S.swipe !== 50 && String(S.swipe), details: hasItem && cardById(S.view) && (S.details ? "1" : "0"),
     earlier: S.showEarlier && "1",
     files: S.code, file: S.code && S.codeFile
   };
@@ -732,7 +820,7 @@ function writeReviewLocation(method = "replaceState") {
 }
 
 function revealSelectedStep() {
-  if (S.code || S.view !== "summary" || !S.journey) return;
+  if (S.code || S.changes || S.view !== "summary" || !S.journey) return;
   const target = S.step ? $(flowDetailsId(S.journey)) : $(flowId(S.journey));
   target?.scrollIntoView({ block: S.step ? "nearest" : "start", inline: "nearest" });
 }
@@ -758,6 +846,7 @@ function renderReviewUpdate() {
 function render(historyMethod) {
   if (!review) return;
   pendingReviewRender = false;
+  dismissFileTooltip();
   syncCodeIndex();
   const main = $("main");
   const codePosition = readCodePosition();
@@ -774,6 +863,7 @@ function render(historyMethod) {
   if (!item) S.view = "summary";
   if (staticReview) S.code = null;
   else if (S.code === "item" && (!item || item.sweep)) S.code = "all";
+  if (!S.code) codePage.expanded = false;
   renderTop();
   renderRail();
   content.classList.toggle("code-page", Boolean(S.code));
@@ -782,7 +872,8 @@ function render(historyMethod) {
     $("dock").hidden = true;
     restoreCodePosition(codePosition);
   } else {
-    fill(content, ...[planBanner(), item ? renderItem(item) : renderSummary()].filter(Boolean));
+    if (item) fill(content, evidenceButton(true), renderItem(item));
+    else fill(content, S.changes ? renderChangeList() : renderSummary());
     renderDock(item);
   }
   writeReviewLocation(historyMethod);
@@ -808,15 +899,15 @@ function render(historyMethod) {
     }
   }
   if ($("item-code-dialog").open) renderItemCodeModal();
+  syncOpenReviewEvidence();
 }
 
-function go(view) {
-  Object.assign(S, { view, compose: null, draft: "", marking: false, box: null, details: detailsOpen(view), railOpen: false, code: null, codeFile: null });
+function go(view, { changes = false } = {}) {
+  Object.assign(S, { view, changes, compose: null, draft: "", marking: false, box: null, details: detailsOpen(view), railOpen: false, code: null, codeFile: null });
   if (view === "summary") Object.assign(S, { journey: null, step: null, full: false });
   render("pushState");
-  if (view === "summary") scrollReviewToTop();
-  else $("main").scrollTop = 0;
-  $("content").focus({ preventScroll: true });
+  scrollReviewToTop();
+  (changes ? $("all-changes-title") : $("content")).focus({ preventScroll: true });
 }
 
 function renderTop() {
@@ -829,9 +920,9 @@ function renderTop() {
   const { total, done } = progress();
   const parts = [btn([icon("menu", 16, 1.8), el("span", { class: "menu-label" }, "Changes")], () => { S.railOpen = !S.railOpen; render(); },
     { class: "btn menu-toggle", "aria-label": "Changes", title: "Changes", "aria-expanded": String(S.railOpen), "data-focus": "rail-toggle" })];
-  if (!staticReview) parts.push(changedFilesButton(true));
+  if (!staticReview && !S.code) parts.push(changedFilesButton(true));
   if (staticReview) parts.push(el("span", { class: "shared" }, "Shared copy · feedback is off"));
-  else if (total) parts.push(el("span", { class: "hide-sm" }, done + " of " + total + " reviewed"),
+  else if (total) parts.push(el("span", { class: "hide-sm" }, done + " of " + total + (total === 1 ? " item reviewed" : " items reviewed")),
     el("span", { class: "bar hide-sm", "aria-hidden": "true" }, el("span", { style: { width: Math.round(done / total * 100) + "%" } })));
   if (!staticReview && review.reviewedRound !== review.round)
     parts.push(btn("Finish round", finishRound, { class: "btn strong" + (total && done === total ? " yellow" : ""), "data-focus": "finish" }));
@@ -843,50 +934,133 @@ function reviewAccessPrompt() {
     "Run ", el("code", {}, "vire reviews"), " to open your reviews in this browser.");
 }
 
+function reviewAge(savedAt) {
+  const date = new Date(savedAt);
+  if (!savedAt || !Number.isFinite(date.getTime())) return "";
+  const minutes = Math.max(0, Math.floor((Date.now() - date) / 60000));
+  if (minutes === 0) return "Just now";
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor(minutes / 60) % 24;
+  const remainder = minutes % 60;
+  return [days && days + "d", hours && hours + "h", remainder && remainder + "m"].filter(Boolean).join(" ") + " ago";
+}
+
+const reviewMetaID = entry => "review-meta-" + entry.path.split("/").at(-2);
+
+function paintReviewMeta(node, entry) {
+  const label = entry.reviewing ? "Reviewing…" : reviewAge(entry.savedAt);
+  const datetime = entry.reviewing ? "" : entry.savedAt || "";
+  if (node.dataset.label === label && node.dataset.datetime === datetime) return;
+  Object.assign(node.dataset, { label, datetime });
+  node.classList.toggle("reviewing", Boolean(entry.reviewing));
+  if (entry.reviewing) {
+    fill(node, el("span", { class: "reviewing-dot", "aria-hidden": "true" }), label);
+  } else {
+    fill(node, label && el("time", { datetime, title: new Date(datetime).toLocaleString() }, label));
+  }
+}
+
 function reviewListLink(entry) {
   const href = cleanReviewLinks ? entry.path.replace(keyPath, "/") : entry.path;
+  const meta = reviewsHome && el("span", { class: "review-list-meta", id: reviewMetaID(entry) });
+  if (meta) paintReviewMeta(meta, entry);
   return el("a", {
-    href, "aria-current": location.pathname === href ? "page" : null,
+    href, class: reviewsHome ? "review-home-link" : null, "aria-current": location.pathname === href ? "page" : null,
+    "aria-label": reviewsHome ? entry.branch : null, "aria-describedby": meta ? meta.id : null,
     onclick: event => {
       if (location.pathname === href && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
         event.preventDefault();
         $("reviews-dialog").close();
       }
     }
-  }, el("span", {}, entry.branch), !reviewsHome && icon("right", 15));
+  }, el("span", { class: "review-branch-name" }, entry.branch), meta, !reviewsHome && icon("right", 15));
 }
 
-async function loadReviewList(target) {
-  fill(target, el("p", { class: "review-list-status", role: "status" }, "Opening reviews…"));
+const reviewListRequests = new WeakMap();
+
+function reviewWorktrees(repo) {
+  return arr(repo.worktrees).length ? repo.worktrees :
+    [{ id: repo.id, name: repo.name, primary: true, legacy: true, reviews: repo.reviews }];
+}
+
+function renderReviewGroup(repo, target) {
+  const worktrees = reviewWorktrees(repo).filter(tree => reviewsHome || tree.reviews.length);
+  const split = worktrees.length !== 1 || !worktrees[0].primary;
+  const heading = el(reviewsHome ? "h2" : "h3", {}, repo.name);
+  const instructions = { label: "AI review instructions", symbol: "edit", run: () => editReviewInstructions(repo, target) };
+  const scopes = worktrees.map(tree => ({ tree, repo, name: split && tree.primary ? "Main checkout" : (split ? tree.name : repo.name), split }));
+  const header = reviewsHome ? el("div", { class: "review-group-header" }, heading,
+    split ? reviewActions(`repository-actions-${repo.id}`, `Repository actions for ${repo.name}`, [instructions]) :
+      reviewWorktreeActions(scopes[0], target, instructions)) : heading;
+  return el("section", { class: "review-group" }, header, scopes.map(scope => {
+    const subheading = split && el("div", { class: "review-worktree-header" },
+      el(reviewsHome ? "h3" : "h4", {}, scope.name),
+      reviewsHome && reviewWorktreeActions(scope, target));
+    const rows = scope.tree.reviews.map(entry => el("li", {}, reviewListLink(entry), reviewsHome &&
+      reviewActions("review-actions-" + entry.path.split("/").at(-2), `Review actions for ${entry.branch} in ${scope.name}`, [
+        { label: "Delete", symbol: "trash", run: () => confirmReviewDeletion(scope, entry, target) }
+      ])));
+    return el("div", { class: "review-worktree" }, subheading,
+      rows.length ? el("ul", {}, rows) : el("p", { class: "review-list-status" }, "No saved reviews."));
+  }));
+}
+
+function reviewWorktreeActions(scope, target, instructions) {
+  const { tree, repo, name, split } = scope;
+  const actions = [
+    { label: "Copy absolute path", symbol: "copy", run: () => copyWorktreePath(tree) },
+    instructions,
+    tree.reviews.length && { label: "Delete all reviews", symbol: "trash", run: () => confirmReviewDeletion(scope, null, target) }
+  ].filter(Boolean);
+  return reviewActions(`worktree-actions-${tree.id}`,
+    split ? `Worktree actions for ${name} in ${repo.name}` : `Repository actions for ${repo.name}`, actions);
+}
+
+async function loadReviewList(target, live = false) {
+  if (live && (document.hidden || reviewListRequests.has(target))) return;
+  reviewListRequests.get(target)?.abort();
+  const request = new AbortController();
+  reviewListRequests.set(target, request);
+  if (!live) {
+    delete target.dataset.structure;
+    fill(target, el("p", { class: "review-list-status", role: "status" }, "Opening reviews…"));
+  }
   try {
-    const response = reviewsRoot && await fetch(new URL("reviews", reviewsRoot));
+    const response = reviewsRoot && await fetch(new URL("reviews", reviewsRoot), { signal: request.signal });
+    if (request.signal.aborted) return;
     if (!response || (reviewsHome && response.status === 404)) {
       fill(target, reviewAccessPrompt());
       return;
     }
     if (!response.ok) throw new Error("Review list unavailable");
     const repositories = (await response.json()).filter(repo => reviewsHome || repo.reviews.length);
+    if (request.signal.aborted) return;
+    if (reviewsHome) {
+      const structure = JSON.stringify(repositories.map(repo =>
+        [repo.id, repo.name, reviewWorktrees(repo).map(tree =>
+          [tree.id, tree.name, tree.primary, tree.reviews.map(entry => [reviewMetaID(entry), entry.branch])])]));
+      if (live) {
+        for (const repo of repositories) {
+          for (const entry of repo.reviews) {
+            const meta = $(reviewMetaID(entry));
+            if (meta) paintReviewMeta(meta, entry);
+          }
+        }
+        if (target.dataset.structure === structure || document.querySelector("dialog[open]") || target.contains(document.activeElement)) return;
+      }
+      target.dataset.structure = structure;
+    }
     if (!repositories.length) {
-      fill(target, el("p", { class: "review-list-status" }, "Reviews appear here after you open them with Vire."));
+      fill(target, el("p", { class: "review-list-status" }, "No saved reviews yet."));
       return;
     }
-    const groups = repositories.map(repo => {
-      const heading = el(reviewsHome ? "h2" : "h3", {}, repo.name);
-      const header = reviewsHome ? el("div", { class: "review-group-header" }, heading,
-        reviewActions(`repository-actions-${repo.id}`, `Repository actions for ${repo.name}`, [
-          { label: "AI review instructions", symbol: "edit", run: () => editReviewInstructions(repo, target) },
-          repo.reviews.length && { label: "Delete all reviews", symbol: "trash", run: () => confirmReviewDeletion(repo, null, target) }
-        ].filter(Boolean))) : heading;
-      const rows = repo.reviews.map(entry => el("li", {}, reviewListLink(entry), reviewsHome &&
-        reviewActions("review-actions-" + entry.path.split("/").at(-2), `Review actions for ${entry.branch} in ${repo.name}`, [
-          { label: "Delete", symbol: "trash", run: () => confirmReviewDeletion(repo, entry, target) }
-        ])));
-      return el("section", { class: "review-group" }, header,
-        rows.length ? el("ul", {}, rows) : el("p", { class: "review-list-status" }, "No saved reviews."));
-    });
-    fill(target, groups);
+    fill(target, repositories.map(repo => renderReviewGroup(repo, target)));
   } catch {
-    fill(target, el("p", { class: "review-list-status", role: "status" }, "Vire could not load the review list. Try again."));
+    if (!live && !request.signal.aborted) {
+      fill(target, el("p", { class: "review-list-status problem-text", role: "status" }, "Vire could not load the review list. Try again."));
+    }
+  } finally {
+    if (reviewListRequests.get(target) === request) reviewListRequests.delete(target);
   }
 }
 
@@ -935,11 +1109,38 @@ function repositoryResource(repo, action) {
   return new URL(`repository/${repo.id}/${action}`, reviewsRoot);
 }
 
-function confirmReviewDeletion(repo, entry, list) {
+function worktreeResource(tree, action) {
+  return tree.legacy ? repositoryResource(tree, action) : new URL(`worktree/${tree.id}/${action}`, reviewsRoot);
+}
+
+async function copyWorktreePath(tree) {
+  try {
+    const clipboard = navigator.clipboard;
+    if (!clipboard) throw new Error("Clipboard unavailable");
+    const path = fetch(worktreeResource(tree, "path")).then(response => {
+      if (!response.ok) throw new Error("Worktree path unavailable");
+      return response.text();
+    });
+    if (typeof ClipboardItem === "function" && clipboard.write) {
+      const data = path.then(text => new Blob([text], { type: "text/plain" }));
+      // Start the clipboard operation during the menu click, while the path is loading.
+      await Promise.all([data, clipboard.write([new ClipboardItem({ "text/plain": data })])]);
+    } else {
+      await clipboard.writeText(await path);
+    }
+    toast("Checkout path copied.");
+  } catch {
+    toast("Couldn’t copy the checkout path.", { problem: true });
+  }
+}
+
+function confirmReviewDeletion(scope, entry, list) {
   const label = entry ? "Delete review" : "Delete all reviews";
+  const location = scope.split ?
+    [el("strong", {}, scope.name), " in ", el("strong", {}, scope.repo.name)] : el("strong", {}, scope.repo.name);
   const description = entry
-    ? ["This permanently removes the saved review, screenshots, feedback, and drafts for ", el("strong", {}, entry.branch), " in ", el("strong", {}, repo.name), "."]
-    : ["This permanently removes all listed reviews for ", el("strong", {}, repo.name), ", including their screenshots, feedback, and drafts."];
+    ? ["This permanently removes the review for ", el("strong", {}, entry.branch), " from ", location, ", including its screenshots, feedback, and notes."]
+    : ["This permanently removes the reviews listed under ", location, ", including their screenshots, feedback, and notes."];
   const dialog = el("dialog", { class: "delete-review-dialog", "aria-labelledby": "delete-review-title",
     "aria-describedby": "delete-review-description delete-review-scope" });
   const error = el("p", { class: "delete-review-error", role: "alert", hidden: true });
@@ -949,7 +1150,7 @@ function confirmReviewDeletion(repo, entry, list) {
     remove.textContent = "Deleting…";
     error.hidden = true;
     try {
-      await post(entry ? entry.path + "delete" : repositoryResource(repo, "delete-reviews"), {});
+      await post(entry ? entry.path + "delete" : worktreeResource(scope.tree, "delete-reviews"), {});
     } catch (failure) {
       error.textContent = failure.message.trim() || "Vire could not delete this review.";
       error.hidden = false;
@@ -1039,18 +1240,59 @@ function initReviewSwitcher() {
 }
 
 async function finishRound() {
+  if ($("finish-round-dialog")) return;
+  const round = review.round;
+  await codeIndex?.ready;
+  if (round !== review.round || $("finish-round-dialog")) return;
+  const open = pendingFindings();
+  if (open.length) {
+    go(open[0].id);
+    toast(open.length === 1 ? "One finding still needs a decision." : open.length + " findings still need a decision.", { problem: true });
+    return;
+  }
+  const { remaining } = fileReviewProgress() || { remaining: codeIndex?.files?.length };
+  if (remaining > 0 || codeIndex?.error) {
+    const trigger = document.activeElement;
+    const dialog = el("dialog", { id: "finish-round-dialog", class: "finish-round-dialog", "aria-labelledby": "finish-round-title", "aria-describedby": "finish-round-description" });
+    const returnToFiles = btn("Review remaining files", () => {
+      dialog.close();
+      const file = nextUnviewedFile(arr(codeIndex?.files));
+      openCodePage("all", file?.path || null, { needsReview: true });
+    }, { class: "btn yellow", autofocus: true });
+    const finish = btn("Finish round", () => {
+      dialog.close();
+      submitRound(round, true);
+    });
+    fill(dialog, el("header", { class: "dialog-header" }, el("h2", { id: "finish-round-title" }, "Finish this round?"), closeDialogButton(dialog, { autofocus: false })),
+      el("p", { id: "finish-round-description" }, remaining === undefined ? "File review progress is unavailable." :
+        [el("strong", {}, remaining + (remaining === 1 ? " file" : " files")), remaining === 1 ? " is still unviewed." : " are still unviewed."]),
+      el("div", { class: "review-dialog-actions" }, finish, returnToFiles));
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      if (document.activeElement === document.body && trigger?.dataset.focus) restoreDialogFocus(trigger);
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+    return;
+  }
+  await submitRound(round, false);
+}
+
+async function submitRound(round, allowUnviewed) {
   try {
-    await post("round", {});
+    await post("round", { round, allowUnviewed });
     S.reopen.clear();
     await refresh();
     toast("Round finished.");
-  } catch (error) { toast(error.message); }
+  } catch (error) {
+    if (error.status === 409) await refresh().catch(() => {});
+    toast(error.message, { problem: true });
+  }
 }
 
-function ringFor(card) {
-  const v = verdictOf(card);
+function ringFor(v) {
   return el("span", { class: "ring", "aria-hidden": "true", style: v ? { borderColor: TONE[v.kind], background: TONE[v.kind] } : {} },
-    v && icon(v.kind, 11, 2.8));
+    v && icon(verdictIcon(v.kind), 11, 2.8));
 }
 function rowNote(card) {
   if (card.change === "removed") return ["", "Removed"];
@@ -1058,77 +1300,331 @@ function rowNote(card) {
   if (isUndeclared(card)) return ["warn", "Not listed by the author"];
   if (card.change === "changed" && review.reviewedRound > 0 && card.round > review.reviewedRound) return ["moved", "Changed since your review"];
   const question = feedbackFor(card).findLast(f => f.action === "question" && f.revision === card.revision);
-  if (question) return questionStatus(question);
+  if (question) return feedbackStatus(question);
   return null;
 }
-function railRow(item) {
+function railRow(item, { needsDecision = false } = {}) {
   const card = item.sweep ? null : item;
   const v = card && verdictOf(card);
   const note = card && rowNote(card);
+  const findingDecision = card?.kind === "finding" && card.change !== "pending" && card.change !== "removed" && FINDING_DECISIONS.has(v?.kind);
+  const status = item.sweep ? "visual sweep" : needsDecision ? "Needs decision" : WORD[v?.kind] || "not reviewed yet";
+  const marker = needsDecision ? icon("warning", 18, 1.6, { class: "rail-finding-icon rail-risk-icon" }) :
+    findingDecision ? icon(verdictIcon(v.kind), 18, 1.6, { class: "rail-finding-icon" }) : ringFor(v);
   return el("button", { type: "button", class: "row", "aria-current": String(!S.code && S.view === item.id), "data-focus": "row:" + item.id,
-    "aria-label": item.title + ", " + (item.sweep ? "visual sweep" : v ? WORD[v.kind] : "not reviewed yet"), onclick: () => go(item.id) },
-  card ? ringFor(card) : el("span", { class: "ring", "aria-hidden": "true" }),
-  el("span", { class: "row-text" }, el("span", {}, item.title), note && el("span", { class: "row-note " + note[0] }, note[1])));
+    "aria-label": [item.title, status, note?.[1]].filter(Boolean).join(", "), onclick: () => go(item.id) },
+  marker, el("span", { class: "row-text" }, el("span", {}, item.title),
+    findingDecision && el("span", { class: "row-note" }, WORD[v.kind]),
+    note && el("span", { class: "row-note " + note[0] }, note[1])));
 }
+
+function railGroup(title, items, { priority = false } = {}) {
+  return el("div", { class: "quick-rail-group" + (priority ? " rail-priority" : ""), role: "group",
+    "aria-label": priority ? title + " (" + items.length + ")" : title },
+    el("p", { class: "quick-rail-label", "aria-hidden": "true" }, title,
+      priority && el("span", { class: "rail-risk-count" }, String(items.length))),
+    items.map(item => railRow(item, { needsDecision: priority })));
+}
+
 function renderRail() {
   const rail = $("rail");
   rail.classList.toggle("open", S.railOpen);
-  const todo = todoCards(), earlier = [...earlierCards(), ...sweepItems()];
-  const left = todo.filter(card => card.change !== "pending" && !verdictOf(card)).length;
-  const showEarlier = S.showEarlier || !todo.length;
-  fill(rail,
-    el("div", { class: "rail-nav" },
-      el("button", { type: "button", class: "row summary-row", "aria-current": String(!S.code && S.view === "summary"), "data-focus": "row:summary", onclick: () => go("summary") },
-        icon("summary", 18, 1.6), "Summary"),
-      !staticReview && changedFilesButton(false)),
-    el("div", { class: "rail-head" }, el("span", {}, "To review"), el("span", { class: "mono" }, String(left))),
-    todo.length ? todo.map(railRow) : el("p", { class: "rail-empty" }, "Nothing new to review."),
+  rail.classList.toggle("code-review-expanded", codePage.expanded);
+  const risks = pendingFindings();
+  const riskIDs = new Set(risks.map(card => card.id));
+  const changes = [], decisions = [];
+  for (const card of todoCards()) {
+    if (riskIDs.has(card.id)) continue;
+    if (card.kind === "finding" && card.change !== "pending" && reviewDecision(card)) decisions.push(card);
+    else changes.push(card);
+  }
+  const earlier = [...earlierCards().filter(card => !riskIDs.has(card.id)), ...sweepItems()];
+  const hasCurrentItems = risks.length || changes.length || decisions.length;
+  const showEarlier = S.showEarlier || !hasCurrentItems;
+  const { total, done } = progress(changes);
+  const grouped = hasQuickReview();
+  fill($("rail-nav"),
+    el("button", { type: "button", class: "row summary-row", "aria-current": String(!S.code && !S.changes && S.view === "summary"), "data-focus": "row:summary", onclick: () => go("summary") },
+      icon("summary", 18, 1.6), "Summary"),
+    !staticReview && changedFilesButton(false));
+  fill($("rail-items"),
+    risks.length && railGroup("Risks needing a decision", risks, { priority: true }),
+    changes.length && el("div", { class: "rail-head" }, el("span", {}, "Changes to review"), el("span", { class: "mono" }, String(total - done))),
+    grouped ? reviewGroups(changes).map(group => railGroup(group.title, group.items)) : changes.map(item => railRow(item)),
+    decisions.length && railGroup("Decisions made", decisions),
+    !hasCurrentItems && el("p", { class: "rail-empty" }, "Nothing new to review."),
     earlier.length && el("button", { type: "button", class: "earlier", "aria-expanded": String(showEarlier), "data-focus": "earlier",
       onclick: () => { S.showEarlier = !showEarlier; render(); } },
     icon("right", 12, 2.2), el("span", { class: "grow" }, "Reviewed earlier"), el("span", { class: "mono" }, String(earlier.length))),
-    showEarlier && earlier.map(railRow)
+    showEarlier && earlier.map(item => railRow(item))
   );
 }
 
-function planBanner() {
-  if (staticReview || !planState || !planState.id || planState.approved) return null;
-  return el("section", { class: "plan", "aria-labelledby": "plan-title" },
-    el("h2", { id: "plan-title" }, "Approve capture"),
-    el("p", {}, "Vire runs the old and the new version in test environments to take screenshots. Check the plan before the agent starts."),
-    el("dl", { class: "facts" }, Object.entries(planState.details || {}).flatMap(([key, value]) => [el("dt", {}, key), el("dd", {}, String(value))])),
-    el("div", {}, btn("Approve this plan", async () => {
-      try { await post("approve", { id: planState.id }); await refresh(); toast("Capture approved"); }
-      catch (error) { toast(error.message); }
-    }, { class: "btn light strong" })));
+function capturePlanPending() {
+  return !staticReview && planState?.id && !planState.approved;
+}
+
+function evidenceButton(planOnly = false) {
+  const state = review.readiness?.status;
+  const notes = review.overview;
+  let label, tone = "", pane = "evidence";
+  if (!planOnly && state === "draft") {
+    label = "Draft · screenshots missing";
+    tone = " problem";
+  } else if (capturePlanPending()) {
+    label = "Approve capture";
+    tone = " attention";
+    pane = "plan";
+  } else if (!planOnly) {
+    if (state === "waived") label = "Screenshots skipped";
+    else if (notes?.gaps?.length) {
+      label = "Evidence gaps";
+      tone = " problem";
+    } else if (notes?.verified?.length) label = "Evidence";
+  }
+  if (!label) return null;
+  return btn([label, icon("right", 12, 1.8)], event => openReviewEvidence(event.currentTarget, pane), {
+    class: "btn evidence-button" + tone,
+    "aria-haspopup": "dialog", "aria-controls": "review-evidence-dialog", "data-focus": "review-evidence"
+  });
+}
+
+let evidencePane, evidenceSnapshot;
+
+function openReviewEvidence(trigger, pane) {
+  const dialog = $("review-evidence-dialog");
+  renderReviewEvidence(pane);
+  dialog.showModal();
+  dialog.addEventListener("close", () => restoreDialogFocus(trigger), { once: true });
+}
+
+function syncOpenReviewEvidence() {
+  if (!$("review-evidence-dialog").open || evidencePane === "skip") return;
+  if (evidenceSnapshot !== JSON.stringify([review.readiness, review.overview, planState])) renderReviewEvidence(evidencePane, true);
+}
+
+function renderReviewEvidence(pane, focus = false) {
+  const dialog = $("review-evidence-dialog");
+  const readiness = review.readiness;
+  const draft = readiness?.status === "draft";
+  const waived = readiness?.status === "waived";
+  const plan = capturePlanPending() ? planState : null;
+  if ((pane === "plan" && !plan) || (pane === "skip" && !draft)) pane = "evidence";
+  evidencePane = pane;
+  evidenceSnapshot = JSON.stringify([readiness, review.overview, planState]);
+
+  let title = "Evidence", body;
+  const message = el("p", { class: "evidence-error", role: "status", hidden: true });
+  const showError = error => {
+    message.textContent = error;
+    message.hidden = false;
+  };
+  const button = (label, run, primary = false) => btn(label, run, { class: primary ? "btn yellow" : "btn" });
+  const back = () => renderReviewEvidence("evidence", true);
+  const actions = (...buttons) => el("div", { class: "evidence-actions" }, buttons);
+  if (pane === "plan") {
+    title = "Capture plan";
+    body = [
+      el("p", {}, "Vire will run both versions with these settings."),
+      el("dl", { class: "facts" }, Object.entries(plan.details || {}).flatMap(([key, value]) => [el("dt", {}, key), el("dd", {}, String(value))])),
+      actions(draft && button("Back", back), button("Approve this plan", async event => {
+        const approve = event.currentTarget;
+        approve.disabled = true;
+        try {
+          await post("approve", { id: plan.id });
+          dialog.close();
+          await refresh();
+          toast("Capture approved");
+        } catch (error) { showError(error.message); }
+        finally { approve.disabled = false; }
+      }, true))
+    ];
+  } else if (pane === "skip") {
+    title = "Skip screenshots";
+    const reason = el("textarea", { id: "capture-waiver-reason", name: "reason", required: true, maxlength: "1000", rows: "3" });
+    body = el("form", { class: "evidence-form", onsubmit: async event => {
+      event.preventDefault();
+      const text = reason.value.trim();
+      if (!text) {
+        showError("Enter a reason.");
+        reason.focus();
+        return;
+      }
+      const save = event.submitter;
+      save.disabled = true;
+      try {
+        await post("capture-waiver", { scope: readiness.scope, reason: text });
+        await refresh();
+        if (dialog.open) renderReviewEvidence("evidence", true);
+      } catch (error) { showError(error.message); }
+      finally { save.disabled = false; }
+    } }, el("label", { for: reason.id }, "Reason"), reason, message,
+    actions(button("Back", back), el("button", { class: "btn yellow", type: "submit" }, "Save reason")));
+  } else {
+    title = draft ? "Screenshots missing" : waived ? "Screenshots skipped" : "Evidence";
+    const issues = arr(readiness?.missing);
+    const notes = review.overview;
+    const noteList = (label, items) => items?.length && el("section", { class: "evidence-notes" },
+      el("h3", {}, label), el("ul", {}, items.map(text => el("li", {}, text))));
+    const verification = [noteList("Checked", notes?.verified), noteList("Evidence gaps", notes?.gaps)].filter(Boolean);
+    const prompts = {
+      "set-up": ["Copy setup prompt", "Set up real paired screenshot capture for this Vire review. Work out how to start the real app and seed test data from the project’s scripts and fixtures. Record the missing web scenarios and use vire capture plan --setup for a review-specific setup. Ask me to approve the plan."],
+      prepare: ["Copy planning prompt", "Prepare the capture plan for the missing before and after screenshots in this Vire review. Tell me when the plan is ready to approve."],
+      capture: ["Copy capture prompt", "Run the approved Vire capture for this review and check that all required states have a before and after screenshot."],
+      retry: ["Copy retry prompt", "Retry the approved Vire capture for this review. Diagnose the missing screenshots and verify that both sides were captured."]
+    };
+    const prompt = prompts[readiness?.nextAction];
+    const copy = draft && !staticReview && prompt && button(prompt[0], async event => {
+      const target = event.currentTarget;
+      const source = review.working ? " from the saved working-tree snapshot." : ".";
+      const check = "vire check --branch BRANCH" + (review.working ? " --working" : "");
+      const request = prompt[1] + " Review branch " + JSON.stringify(review.branch) + source +
+        "\n\nIn this repository, run `" + check + "` with the branch above. Read `readiness.missing` from the JSON output even if the check reports a draft.";
+      try {
+        await navigator.clipboard.writeText(request);
+        target.textContent = "Copied";
+        clearTimeout(target.copyTimer);
+        target.copyTimer = setTimeout(() => { target.textContent = prompt[0]; }, 2500);
+      } catch { showError("Couldn’t copy the prompt."); }
+    }, true);
+    body = [
+      waived && readiness.waiver?.reason && el("p", { class: "evidence-waiver-reason" }, readiness.waiver.reason),
+      issues.length && el("ul", { class: "capture-issues" }, issues.map(issue =>
+        el("li", {}, issue.title, issue.scenario && issue.reason && el("span", { class: "capture-issue-reason" }, issue.reason)))),
+      draft && verification.length ? el("details", { class: "evidence-note-details" },
+        el("summary", {}, "Verification notes"), verification) : verification,
+      (plan || draft && !staticReview) && actions(
+        draft && !staticReview && button("Skip screenshots", () => renderReviewEvidence("skip", true)),
+        plan && button("Review capture plan", () => renderReviewEvidence("plan", true), !copy), copy)
+    ];
+  }
+  const heading = el("h2", { id: "review-evidence-title", tabindex: "-1", class: pane === "evidence" && draft ? "problem-text" : null }, title);
+  fill(dialog, el("header", { class: "dialog-header" }, heading, closeDialogButton(dialog)), body, pane !== "skip" && message);
+  if (focus) (pane === "skip" ? $("capture-waiver-reason") : heading).focus({ preventScroll: true });
 }
 
 /* ---------- Summary ---------- */
+
+const expandedReviewGroups = new Map();
+
+function hasQuickReview() {
+  const overview = review.overview || {};
+  return arr(overview.verified).length || arr(overview.gaps).length || arr(review.groups).length ||
+    cards().some(card => card.kind === "finding" && card.change !== "removed");
+}
+
+function reviewGroups(list, includeDetails = false) {
+  const remaining = new Map(list.map(card => [card.id, card]));
+  const groups = [];
+  for (const group of arr(review.groups)) {
+    const items = arr(group.cards).flatMap(id => {
+      const card = remaining.get(id);
+      remaining.delete(id);
+      return card ? [card] : [];
+    });
+    if (items.length || (includeDetails && (group.table || group.description))) {
+      groups.push({ ...group, key: "group:" + group.id, items });
+    }
+  }
+  const ungrouped = [...remaining.values()];
+  const findings = ungrouped.filter(card => card.kind === "finding");
+  const other = ungrouped.filter(card => card.kind !== "finding");
+  if (findings.length) groups.push({ key: "findings", title: "Findings", items: findings });
+  if (other.length) groups.push({ key: "changes", title: groups.length ? "Other changes" : "Changes", items: sortCards(other) });
+  const isFinding = card => card.kind === "finding";
+  for (const group of groups) {
+    group.findings = group.items.filter(isFinding).length;
+    group.items.sort((a, b) => Number(isFinding(b)) - Number(isFinding(a)));
+  }
+  return groups.sort((a, b) => Number(Boolean(b.findings)) - Number(Boolean(a.findings)));
+}
+
+function orderedReviewCards(list) {
+  if (!hasQuickReview()) return sortCards(list);
+  const ordered = reviewGroups(list).flatMap(group => group.items);
+  return [...ordered.filter(card => card.kind === "finding"), ...ordered.filter(card => card.kind !== "finding")];
+}
+
+function summaryActions(hasChanges) {
+  const findings = staticReview
+    ? orderedReviewCards(cards().filter(card => card.kind === "finding" && card.change !== "removed" && card.change !== "pending"))
+    : pendingFindings();
+  const first = findings[0];
+  const count = findings.length;
+  if (!first && !hasChanges) return null;
+  return el("div", { class: "quick-actions" },
+    first && btn(["Review " + count + (count === 1 ? " finding" : " findings"), icon("arrow", 16)], () => go(first.id),
+      { class: "btn yellow", "data-focus": "quick-start" }),
+    hasChanges && btn([icon("summary", 16), "All changes"], () => go("summary", { changes: true }),
+      { class: "btn", "data-focus": "quick-changes" }));
+}
+
+function quickGroupItem(card) {
+  const finding = card.kind === "finding";
+  const decision = finding ? WORD[reviewDecision(card)?.kind] : WORD[verdictOf(card)?.kind];
+  return el("li", {},
+    btn([el("span", { class: "quick-item-title" }, card.title),
+      decision && el("span", { class: "quick-item-decision" }, decision), icon("right", 15)],
+    () => go(card.id), { class: "quick-item", "data-focus": "quick-card:" + card.id }));
+}
+
+function quickTable({ title, columns, rows }) {
+  return el("div", { class: "quick-table-wrap scroll", role: "region", "aria-label": title || "Review table", tabindex: "0" },
+    el("table", { class: "quick-table" }, el("caption", {}, title || "Review table"),
+      el("thead", {}, el("tr", {}, columns.map(label => el("th", { scope: "col" }, label)))),
+      el("tbody", {}, rows.map(row => el("tr", {}, row.map((value, i) => el(i ? "td" : "th", i ? {} : { scope: "row" }, value)))))));
+}
+
+function quickGroup(group, expanded) {
+  const summary = el("summary", { "data-focus": "quick-group:" + group.key },
+    icon("right", 14, 2),
+    el("span", { class: "quick-group-title" }, group.title),
+    el("span", { class: "quick-group-count" }, group.findings
+      ? group.findings + (group.findings === 1 ? " finding" : " findings")
+      : group.items.length ? group.items.length + (group.items.length === 1 ? " change" : " changes") : ""));
+  const details = el("details", { class: "quick-group" + (group.findings ? " has-findings" : ""), "data-review-group": group.key,
+    open: expandedReviewGroups.get(group.key) ?? expanded }, summary,
+    el("div", { class: "quick-group-body" },
+      group.description && el("p", { class: "quick-group-description" }, group.description),
+      group.items.length && el("ul", { class: "quick-items" }, group.items.map(quickGroupItem)),
+      group.table && quickTable(group.table)));
+  summary.addEventListener("click", () => expandedReviewGroups.set(group.key, !details.open));
+  return details;
+}
 
 function renderSummary() {
   const t = review.ticket || {};
   const c = review.commits || {};
   const list = journeys();
-  const pending = arr(review.feedback).filter(f => f.action === "question" && !f.answer).length;
+  const grouped = hasQuickReview();
+  const hasChanges = cards().some(card => card.change !== "removed") ||
+    arr(review.groups).some(group => group.table || group.description) ||
+    sweepItems().length || arr(review.undeclared).length;
+  const pending = arr(review.feedback).filter(f => isWebFollowUp(f) && !f.answer).length;
   for (const id of S.flowZoom.keys()) if (!list.some(j => j.id === id)) S.flowZoom.delete(id);
   if (!list.length) Object.assign(S, { journey: null, step: null, full: false });
-  const intro = el("div", { class: "intro" },
-    el("span", { class: "kicker" }, "Summary"),
+
+  const preparing = agentState.reviewer === "queued" || agentState.reviewer === "preparing";
+  const intro = el("div", { class: "intro review-intro" },
+    el("div", { class: "intro-labels" }, el("span", { class: "kicker" }, grouped ? "Quick Review" : "Summary"),
+      evidenceButton(), summaryActions(hasChanges)),
     el("h1", {}, review.headline || (review.summary ? "What this branch changes" : "Preparing the review")),
-    el("p", { class: review.summary ? "lead summary-description" : "lead" },
-      review.summary || "The agent is still recording what this branch changes. This page updates on its own."),
     el("div", { class: "meta" },
       el("span", {}, t.found ? "Ticket · " + (t.title || t.reference) : "No ticket found"),
       c.mergeBase && el("span", { class: "mono", title: c.mergeBase + " → " + c.head }, c.mergeBase.slice(0, 7) + " → " + (c.head || "").slice(0, 7)),
-      el("span", {}, "Round " + review.round)));
-  const linked = new Set();
-  for (const j of list) {
-    for (const s of arr(j.steps)) arr(s.cards).forEach(id => linked.add(id));
-    for (const e of arr(j.effects)) if (e.card) linked.add(e.card);
-  }
-  const others = sortCards(cards().filter(card => card.change !== "removed" && !linked.has(card.id)));
+      el("span", {}, "Round " + review.round)),
+    review.summary ? el("p", { class: "lead summary-description" }, el("span", {}, review.summary))
+      : el("p", { class: "lead" }, "The agent is still recording what this branch changes. This page updates on its own."));
+  return el("div", { class: grouped ? "stack quick-review" : "stack" }, intro,
+    list.length && renderFlows(list),
+    !staticReview && preparing && el("p", { class: "note", role: "status" }, icon("clock", 16), "Review in progress"),
+    !staticReview && (pending || agentState.reviewer === "failed") && agentConnectionPrompt({ pending }));
+}
+
+function renderChangeList() {
+  const groups = reviewGroups(cards().filter(card => card.change !== "removed"), true);
   const loose = arr(review.undeclared).filter(f => !cards().some(card => card.key === f.key || card.id === f.key));
-  const tiles = [
-    ...others.map(card => tile(card)),
+  const extras = [
     ...sweepItems().map(item => el("button", { type: "button", class: "tile changed", onclick: () => go(item.id) },
       el("span", { class: "tile-top" }, tag("changed", "Visual sweep")),
       el("span", { class: "tile-title" }, item.title), el("span", { class: "tile-sub" }, "Captured to catch side effects. Nothing to approve."))),
@@ -1136,24 +1632,17 @@ function renderSummary() {
       el("span", { class: "tile-top" }, el("span", { class: "flag" }, icon("flag", 12), "Not listed by the author")),
       el("span", { class: "tile-title" }, f.title), el("span", { class: "tile-sub" }, "Found in the diff. The agent has not described it yet.")))
   ];
-  const preparing = agentState.reviewer === "queued" || agentState.reviewer === "preparing";
-  return el("div", { class: "stack" }, intro,
-    !staticReview && preparing && el("p", { class: "note", role: "status" }, icon("clock", 16), "A background reviewer is preparing this review. You can keep using your AI chat."),
-    !staticReview && (pending || agentState.reviewer === "failed") && agentConnectionPrompt({ pending }),
-    list.length && renderFlows(list),
-    tiles.length && el("section", { class: "section", "aria-labelledby": "also" },
-      el("span", { class: "kicker", id: "also" }, list.length ? "Also in this branch" : "Changes in this branch"),
-      el("div", { class: "grid2" }, tiles)),
+  return el("section", { class: "stack", "aria-labelledby": "all-changes-title" },
+    el("header", { class: "change-list-header" },
+      el("h1", { id: "all-changes-title", tabindex: "-1" }, "All changes"),
+      btn("Back to summary", () => go("summary"), { class: "btn" })),
+    groups.length && el("div", { class: "quick-groups" }, groups.map(group => quickGroup(group, groups.length === 1 || Boolean(group.findings)))),
+    extras.length && el("section", { class: "section", "aria-labelledby": "also" },
+      el("h2", { class: "kicker", id: "also" }, "Also in this branch"), el("div", { class: "grid2" }, extras)),
+    !groups.length && !extras.length && el("p", { class: "lead" }, "No changes recorded."),
     renderStates());
 }
-function tile(card) {
-  const status = card.change === "new" ? "new" : "changed";
-  const sub = card.after || card.choice || card.stored || card.trigger || "";
-  return el("button", { type: "button", class: "tile " + status, onclick: () => go(card.id) },
-    el("span", { class: "tile-top" }, tag(status, KIND_LABEL[card.kind] || card.kind),
-      isUndeclared(card) && el("span", { class: "flag" }, icon("flag", 12), "Not listed by the author")),
-    el("span", { class: "tile-title" }, card.title), sub && el("span", { class: "tile-sub" }, sub));
-}
+
 function renderStates() {
   const rows = cards().filter(card => card.kind === "state" && card.change !== "removed");
   if (!rows.length) return null;
@@ -1180,18 +1669,19 @@ function renderFlows(list) {
   const legend = el("div", { class: "legend", role: "group", "aria-label": "Flow legend" },
     el("span", {}, el("i", { class: "new" }), "New"), el("span", {}, el("i", { class: "changed" }), "Changed"),
     el("span", {}, el("i"), "Same"), list.some(j => !j.map) && el("span", {}, el("i", { class: "none" }), "No screenshot"));
-  return el("section", { class: "review-flows", "aria-label": "Flows" },
+  return el("section", { class: "review-flows", "aria-label": "Flows", id: "review-flows", tabindex: "-1", "data-focus": "quick-jump-flow" },
     !S.full && el("header", { class: "flow-section-head" }, el("h2", {}, "Flow"), legend),
     list.map(j => renderFlow(j, S.full && j === selected ? legend : null)));
 }
 
 function renderFlow(j, legend) {
   const active = S.journey === j.id;
-  const lay = layout(j);
+  const full = active && S.full;
+  const vertical = narrowFlow.matches && !full;
+  const lay = layout(j, vertical);
   if (active && S.step && !lay.byId.has(S.step)) S.step = null;
   const step = active ? S.step : null;
-  const full = active && S.full;
-  const board = renderFlowBoard(j, lay, step);
+  const board = vertical ? renderFlowPath(j, lay, step) : renderFlowBoard(j, lay, step);
   const toggleFull = () => {
     Object.assign(S, { journey: j.id, step, full: !full });
     render();
@@ -1200,18 +1690,93 @@ function renderFlow(j, legend) {
       $(flowId(j.id))?.querySelector(".flow-full-toggle")?.focus({ preventScroll: true });
     }
   };
+  const diagramAction = full ? "Exit full screen" : vertical ? "Open diagram" : "Full screen";
   const head = el("figcaption", { class: "flow-head" },
     el("div", { class: "flow-caption" }, el("h3", { class: "flow-title", tabindex: "-1" }, j.title),
-      j.role && el("span", { class: "hint" }, j.role)),
+      j.role && tag("flow-role", j.role)),
     legend,
-    el("div", { class: "flow-controls" }, renderFlowZoom(j.id, board, full ? 125 : 100),
-      btn(icon(full ? "exitFull" : "full", 16, 1.8), toggleFull,
-        { class: "btn icon flow-full-toggle", "aria-pressed": String(full), "aria-label": full ? "Exit full screen" : "Full screen",
-          title: full ? "Exit full screen" : "Full screen", "data-focus": "full:" + j.id })));
+    el("div", { class: "flow-controls" }, !vertical && renderFlowZoom(j.id, board, full ? 125 : 100),
+      btn([icon(full ? "exitFull" : "full", 16, 1.8), vertical && diagramAction], toggleFull,
+        { class: "btn flow-full-toggle" + (vertical ? "" : " icon"), "aria-pressed": String(full), "aria-label": diagramAction,
+          title: diagramAction, "data-focus": "full:" + j.id })));
   return el("figure", { id: flowId(j.id), class: "flow" + (full ? " full" : ""), "aria-label": "Flow: " + j.title,
     inert: S.full && !full, onkeydown: event => { if (full && event.key === "Escape") toggleFull(); } },
-  head, board, renderInspector(j, lay, step));
+  head, board, !vertical && renderInspector(j, lay, step));
 }
+
+function flowNodeTitle(j, node) {
+  return node.pill ? node.members.map(id => stepTitle(j, id)).join(", ") : node.info.step.title;
+}
+
+function chooseFlowStep(j, node, event, toggle = true) {
+  const selected = toggle && S.journey === j.id && S.step === node.id;
+  S.journey = j.id;
+  S.step = selected ? null : node.id;
+  render("pushState");
+  if (!S.step) return;
+  if (event.detail === 0) $(flowStepTitleId(j.id))?.focus({ preventScroll: true });
+  revealSelectedStep();
+}
+
+function flowNodeButton(j, lay, node, step, style) {
+  const info = node.info;
+  const title = flowNodeTitle(j, node);
+  const status = node.pill ? "no change" : STATUS_WORD[info.status];
+  const label = [title, status, info?.noShot && "no screenshot", info?.reviewItems, info?.findingCue,
+    info?.otherOutcomes, info?.linked && "linked flow"].filter(Boolean).join(", ");
+  const next = style ? lay.edges.filter(edge => edge.a === node.id).map(edge =>
+    [edge.label, "→", flowNodeTitle(j, lay.byId.get(edge.b))].filter(Boolean).join(" ")) : [];
+  const variant = node.pill ? "pill same" : info.status + (info.noShot ? " noshot" : "");
+  const content = node.pill ? [el("span", { class: "ftitle" }, node.members.length + " steps"),
+    el("span", { class: "fcue" }, "No change")] : (node.content || flowNodeContent(info));
+  return el("button", {
+    type: "button", class: "fnode " + variant + (style ? "" : " flow-path-node"), style,
+    "aria-pressed": String(step === node.id), "aria-label": label + (next.length ? ". Next: " + next.join("; ") : ""),
+    "aria-controls": (style || step === node.id) && flowDetailsId(j.id),
+    "data-focus": "node:" + encodeURIComponent(j.id) + ":" + node.id,
+    onclick: event => chooseFlowStep(j, node, event)
+  }, content);
+}
+
+function renderFlowPath(j, lay, step) {
+  const main = lay.nodes.filter(node => node.row === 0);
+  const shown = new Set(main.map(node => node.id));
+  const incoming = new Map(lay.edges.filter(edge => edge.main).map(edge => [edge.b, edge]));
+  const motion = edge => el("div", { class: "flow-motion" }, icon("arrow", 15), edge.label);
+  const renderNode = (node, edge) => el("li", {},
+    edge && motion(edge),
+    flowNodeButton(j, lay, node, step),
+    step === node.id && renderInspector(j, lay, step),
+    renderBranches(node));
+  const renderBranches = node => {
+    const alternatives = lay.edges.filter(edge => edge.a === node.id && !edge.main);
+    if (!alternatives.length) return null;
+    return el("ul", { class: "flow-alternatives", "aria-label": "Other paths" }, alternatives.map(edge => {
+      const target = lay.byId.get(edge.b);
+      if (!shown.has(target.id)) {
+        shown.add(target.id);
+        return renderNode(target, edge);
+      }
+      const back = target.row < node.row || (target.row === node.row && target.col < node.col);
+      return el("li", {}, btn([icon("arrow", 15), el("span", {}, edge.label,
+        el("strong", {}, flowNodeTitle(j, target)))], event => chooseFlowStep(j, target, event, false),
+      { class: "flow-crossing" + (back ? " back" : "") }));
+    }));
+  };
+  const track = el("ol", { class: "flow-track", "aria-label": "Main path" }, main.map(node => renderNode(node, incoming.get(node.id))));
+  const detached = [];
+  for (const node of lay.nodes) {
+    if (shown.has(node.id)) continue;
+    shown.add(node.id);
+    detached.push(renderNode(node));
+  }
+  return el("div", { class: "flow-path" }, track,
+    detached.length > 0 && el("ul", { class: "flow-track flow-detached", "aria-label": "Other steps" }, detached));
+}
+
+narrowFlow.addEventListener("change", () => {
+  if (review && S.view === "summary" && !S.code && !S.full) renderReviewUpdate();
+});
 
 function renderFlowZoom(id, board, defaultZoom) {
   let level = S.flowZoom.get(id) ?? defaultZoom;
@@ -1382,35 +1947,15 @@ function renderCanvas(j, lay, selectedStep) {
     labels.push({ node, anchor: e.lab, color: on(e) ? "var(--text)" : "var(--edge-secondary)" });
   }
   flowLabelLayouts.set(canvas, { lay, labels, leaders });
-  const titleOf = id => { const n = lay.byId.get(id); return n.pill ? n.members.map(m => stepTitle(j, m)).join(", ") : n.info.step.title; };
-  for (const n of lay.nodes) {
-    const outs = lay.edges.filter(e => e.a === n.id).map(e => (e.label ? e.label + " → " : "→ ") + titleOf(e.b));
-    const i = n.info;
-    const aria = [titleOf(n.id), n.pill ? "no change" : STATUS_WORD[i.status], i?.noShot && "no screenshot",
-      i?.reviewItems, i?.otherOutcomes, i?.linked && "linked flow"].filter(Boolean).join(", ") +
-      (outs.length ? ". Next: " + outs.join("; ") : "");
-    const pick = event => {
-      S.journey = j.id;
-      S.step = selectedStep === n.id ? null : n.id;
-      render("pushState");
-      if (!S.step) return;
-      if (event.detail === 0) $(flowStepTitleId(j.id))?.focus({ preventScroll: true });
-      revealSelectedStep();
-    };
-    const style = { left: n.x + "px", top: n.y + "px", width: n.w + "px", height: n.h + "px" };
-    const attrs = { type: "button", style, "aria-pressed": String(selectedStep === n.id), "aria-label": aria,
-      "aria-controls": flowDetailsId(j.id), "data-focus": "node:" + encodeURIComponent(j.id) + ":" + n.id, onclick: pick };
-    if (n.pill) {
-      canvas.append(el("button", { ...attrs, class: "fnode pill same" },
-      el("span", { class: "ftitle" }, n.members.length + " steps"), el("span", { class: "fcue" }, "No change")));
-      continue;
-    }
-    canvas.append(el("button", { ...attrs, class: "fnode " + i.status + (i.noShot ? " noshot" : "") }, n.content));
+  for (const node of lay.nodes) {
+    canvas.append(flowNodeButton(j, lay, node, selectedStep,
+      { left: node.x + "px", top: node.y + "px", width: node.w + "px", height: node.h + "px" }));
   }
   return canvas;
 }
-function flowNodeContent({ status, step, reviewItems, otherOutcomes, linked }) {
+function flowNodeContent({ status, step, reviewItems, otherOutcomes, findingCue, linked }) {
   const cues = [reviewItems, otherOutcomes].filter(Boolean).map(text => el("span", { class: "fcue" }, text));
+  if (findingCue) cues.unshift(el("span", { class: "fcue finding-cue" }, icon("flag", 11, 2), findingCue));
   if (linked) cues.push(el("span", { class: "fcue" }, icon("flow", 11, 2), "Flow"));
   return [tag(status), el("span", { class: "ftitle" }, step.title), cues.length && el("span", { class: "fcues" }, cues)];
 }
@@ -1434,7 +1979,7 @@ function openAt(id, key) {
 function renderInspector(j, lay, stepId) {
   const n = stepId && lay.byId.get(stepId);
   const id = flowDetailsId(j.id);
-  if (!n) return el("div", { class: "inspector", id }, el("p", { class: "empty" }, "Pick a step to preview it here."));
+  if (!n) return el("div", { id, hidden: true });
   const titleId = flowStepTitleId(j.id);
   const region = { class: "inspector open", id, "aria-labelledby": titleId };
   const heading = (status, title) => el("div", { class: "insp-title" },
@@ -1447,13 +1992,15 @@ function renderInspector(j, lay, stepId) {
   const i = n.info, step = i.step;
   const first = i.shots[0];
   const text = step.note || { new: "This state is new in this branch.", changed: "This state looks different now.", same: "This state looks the same as before." }[i.status];
-  const links = i.effects.map(e => {
-    const card = e.card && cardById(e.card);
-    return [EFFECT_WORD[e.kind] || "Effect", e.label, card ? () => openAt(card.id) : null];
-  });
+  const links = i.findings.map(card => ["Finding", card.title, () => openAt(card.id), null, findingStatus(card)]);
+  for (const effect of i.effects) {
+    const card = effect.card && cardById(effect.card);
+    if (card?.kind === "finding") continue;
+    links.push([EFFECT_WORD[effect.kind] || "Effect", effect.label, card ? () => openAt(card.id) : null]);
+  }
   for (const id of arr(step.cards)) {
     const card = cardById(id);
-    if (!card) continue;
+    if (!card || card.kind === "finding") continue;
     const at = first && cardForShot(first, [id]);
     links.push([KIND_LABEL[card.kind] || card.kind, card.title, () => openAt(id, at?.card.id === id ? at.key : null)]);
   }
@@ -1462,7 +2009,7 @@ function renderInspector(j, lay, stepId) {
   }
   const linked = step.journey && journeys().find(x => x.id === step.journey);
   if (linked) links.push(["Flow", linked.title, () => selectFlow(linked.id)]);
-  const own = arr(step.cards).map(cardById).find(Boolean);
+  const own = arr(step.cards).map(cardById).find(card => card && card.kind !== "finding");
   const shotAt = first && cardForShot(first, own ? [own.id] : []);
   const effectCard = i.effects.map(e => cardById(e.card)).find(Boolean);
   const target = own ? { card: own, key: shotAt?.card === own ? shotAt.key : null }
@@ -1472,12 +2019,12 @@ function renderInspector(j, lay, stepId) {
     el("div", { class: "insp-body" },
       heading(i.status, step.title),
       el("p", { class: "insp-text" }, text + (i.noShot ? " Vire has no screenshot of it." : "")),
-      links.length && el("div", { class: "links" }, links.map(([kind, label, run, shotRef]) => el(run ? "button" : "div",
-        { class: "link", type: run ? "button" : null, onclick: run, "aria-haspopup": shotRef && "dialog",
+      links.length && el("div", { class: "links" }, links.map(([kind, label, run, shotRef, decision]) => el(run ? "button" : "div",
+        { class: decision ? "link finding-link" : "link", type: run ? "button" : null, onclick: run, "aria-haspopup": shotRef && "dialog",
           "data-focus": shotRef && "step-shot:" + step.id + ":" + shotRef },
-        el("span", { class: "kind" }, kind), el("span", { class: "text" }, label),
+        el("span", { class: "kind" }, kind), el("span", { class: "text" }, label, decision && el("span", { class: "finding-decision" }, decision)),
         run && icon(shotRef ? "full" : "right", 14, 2, { stroke: "var(--muted)" }))))),
-    target && btn(["Review this step", icon("arrow", 15)], () => openAt(target.card.id, target.key), { class: "btn strong" })));
+    target && target.card.kind !== "finding" && btn(["Review this step", icon("arrow", 15)], () => openAt(target.card.id, target.key), { class: "btn strong" })));
 }
 
 function screenshotPreviews(frame, stepId, isNew) {
@@ -1500,8 +2047,8 @@ function itemNotes(card) {
   if (card.change === "pending") notes.push(["", "clock", "The code behind this changed. Vire is waiting for the agent to describe it again."]);
   if (card.change === "removed") notes.push(["", "clock", "This change is no longer in the branch."]);
   if (isUndeclared(card)) notes.push(["warn", "flag", "The author didn't list this. A separate read of the diff found it."]);
-  const older = feedbackFor(card).findLast(f => f.revision < card.revision && f.action === "suggest" && f.text);
-  if (older) notes.push(["ask", VERDICT[older.action] || "question",
+  const older = feedbackFor(card).findLast(f => f.revision < card.revision && (f.action === "suggest" || f.action === "request-fix") && f.text);
+  if (older) notes.push(["ask", verdictIcon(VERDICT[older.action]),
     "You asked for a change: “" + older.text + "” This has changed since."]);
   return notes;
 }
@@ -1511,6 +2058,16 @@ function pairText(card) {
   if (card.existing || card.stored) return [["Existing", card.existing || "—"], ["Stored", card.stored || "—"]];
   if (card.state) return [["State", card.state], ["Result", card.checked ? "Checked" : card.reason || "Not checked"]];
   return [];
+}
+function renderPairText(card) {
+  const pair = pairText(card);
+  if (!pair.length) return null;
+  const comparison = Boolean(card.before || card.after);
+  return el("dl", { class: comparison ? "before-after" : "pair-text" }, pair.map(([label, text], index) => {
+    const tone = index === 1 ? "now" : null;
+    const fields = [el("dt", { class: tone }, label), el("dd", { class: tone }, text)];
+    return comparison ? el("div", { class: tone }, fields) : fields;
+  }));
 }
 function detailRows(card) {
   const t = review.ticket || {};
@@ -1528,7 +2085,7 @@ function detailRows(card) {
     ...arr(card.claims).map(claim => ["Claim", claim.text + " · " + claim.status]),
     ["Schema", card.schema && el("pre", { class: "code mono" }, card.schema)],
     ["Source files", sources?.list, sources?.menu],
-    ["Your notes", notes.length && el("div", { class: "history" }, notes.map(f => el("div", {},
+    ["Review decisions", notes.length && el("div", { class: "history" }, notes.map(f => el("div", {},
       el("strong", {}, WORD[VERDICT[f.action]] || f.action), f.revision !== card.revision ? " · earlier version" : "",
       f.text ? " · " + f.text : "", f.image && f.box && " · ",
       f.image && f.box && markedAreaButton(f, { style: { height: "28px", padding: "0 6px" } }))))]
@@ -1550,26 +2107,32 @@ function showMark(f, trigger) {
 }
 
 function startQuestion() {
-  Object.assign(S, { compose: "question", draft: "", marking: false, box: null });
+  startFeedback("question");
+}
+
+function startFeedback(kind, draft = "") {
+  Object.assign(S, { compose: kind, draft, marking: false, box: null });
   render();
   $("note").focus();
 }
 
 function renderConversation(card) {
-  const questions = feedbackFor(card).filter(f => f.action === "question");
+  const conversation = feedbackFor(card).filter(f => f.action === "question" || isChangeRequest(f));
+  const hasQuestions = conversation.some(f => f.action === "question");
   const canAsk = decidable(card) && !S.compose;
-  if (!questions.length && !(canAsk && verdictOf(card))) return null;
+  if (!conversation.length && !(canAsk && card.kind !== "finding" && verdictOf(card))) return null;
   return el("section", { class: "conversation", id: "conversation", "aria-labelledby": "conversation-title" },
     el("div", { class: "conversation-head" },
-      el("h2", { id: "conversation-title" }, "Questions"),
-      canAsk && btn(questions.length ? "Ask a follow-up" : "Ask a question", startQuestion,
+      el("h2", { id: "conversation-title" }, conversation.some(isChangeRequest) ? "Conversation" : "Questions"),
+      canAsk && btn(hasQuestions ? "Ask a follow-up" : "Ask a question", startQuestion,
         { class: "btn", "data-focus": "follow-up" })),
-    S.compose !== "question" && agentConnectionPrompt(),
-    questions.map(f => {
-      const [status, label] = questionStatus(f);
+    !S.compose && conversation.some(f => isWebFollowUp(f) && !f.answer) && agentConnectionPrompt(),
+    conversation.map(f => {
+      const [status, label] = feedbackStatus(f);
       return el("div", { class: "conversation-turn" },
         el("div", { class: "conversation-meta" },
-          el("strong", {}, "Reviewer"), f.revision !== card.revision && el("span", {}, "Earlier version"),
+          el("strong", {}, f.action === "question" ? "Reviewer" : "Change requested"),
+          f.revision !== card.revision && el("span", {}, "Earlier version"),
           el("span", { class: "conversation-status " + status, role: "status" }, label)),
         el("p", { class: "conversation-text" }, f.text),
         f.image && f.box && markedAreaButton(f),
@@ -1578,26 +2141,163 @@ function renderConversation(card) {
     }));
 }
 
+const itemsWithNotes = new Map();
+const notesButtonLabel = hasNotes => [icon("notes", 17, 1.65), hasNotes ? "My notes" : "Add note"];
+
+async function loadItemNotes(item) {
+  const res = await fetch(reviewResource("notes?" + new URLSearchParams({ item })));
+  if (!res.ok) throw new Error("Couldn’t load notes for this item.");
+  return res.json();
+}
+
+function showNotePresence(item, hasNotes) {
+  itemsWithNotes.set(item, hasNotes);
+  const button = $("open-item-notes");
+  if (button?.dataset.item === item) {
+    button.toggleAttribute("data-has-notes", hasNotes);
+    fill(button, notesButtonLabel(hasNotes));
+  }
+}
+
+function itemNotesButton(item) {
+  if (!itemsWithNotes.has(item.id)) {
+    itemsWithNotes.set(item.id, false);
+    loadItemNotes(item.id).then(result => showNotePresence(item.id, result.notes.length > 0)).catch(() => {});
+  }
+  return btn(notesButtonLabel(itemsWithNotes.get(item.id)), event => openItemNotes(item, event.currentTarget), {
+    id: "open-item-notes", "data-item": item.id, "data-focus": "item-notes",
+    "data-has-notes": itemsWithNotes.get(item.id),
+    "aria-haspopup": "dialog", "aria-controls": "item-notes-dialog"
+  });
+}
+
+async function openItemNotes(item, trigger) {
+  const dialog = $("item-notes-dialog");
+  const header = el("header", { class: "dialog-header" }, el("h2", { id: "item-notes-title" }, "My notes"), closeDialogButton(dialog));
+  const subtitle = el("p", { class: "item-note-title" }, item.title);
+  const loading = el("p", { class: "item-note-hint", role: "status" }, "Opening notes…");
+  fill(dialog, header, subtitle, loading);
+  dialog.showModal();
+  dialog.addEventListener("close", () => {
+    delete dialog.dataset.dirty;
+    restoreDialogFocus(trigger);
+  }, { once: true });
+  try {
+    const data = await loadItemNotes(item.id);
+    if (!dialog.open || !dialog.contains(loading)) return;
+    showNotePresence(item.id, data.notes.length > 0);
+    loading.replaceWith(renderNoteEditor(dialog, item.id, data));
+    $("item-note-text").focus({ preventScroll: true });
+  } catch (error) {
+    if (!dialog.open || !dialog.contains(loading)) return;
+    loading.className = "item-note-error";
+    loading.textContent = error.message;
+  }
+}
+
+function renderNoteEditor(dialog, item, data) {
+  const versionLabel = note => /^\d+$/.test(note.version) ? "Earlier version " + note.version :
+    "Earlier capture · " + new Date(note.updated).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const earlier = data.notes.filter(note => note.version !== data.version);
+  const versions = earlier.length ? el("select", { id: "item-note-version" },
+    data.version && el("option", { value: data.version }, "Current version"),
+    earlier.map(note => el("option", { value: note.version }, versionLabel(note)))) : null;
+  const text = el("textarea", { id: "item-note-text", "aria-label": "Note", "aria-describedby": "item-note-hint",
+    maxlength: 4000, rows: 5, placeholder: "What do you want to remember?" });
+  const message = el("p", { class: "item-note-error", role: "alert", hidden: true });
+  const drafts = new Map();
+  const save = el("button", { class: "btn yellow", type: "submit" }, "Save note");
+  let version, saved, sending = false;
+  const update = () => {
+    const value = text.value.trim();
+    const removing = saved && !value;
+    save.disabled = sending || value === (saved?.text || "");
+    save.textContent = sending ? "Saving…" : removing ? "Remove note" : "Save note";
+    save.classList.toggle("yellow", !removing);
+    save.classList.toggle("remove-note", Boolean(removing));
+    dialog.toggleAttribute("data-dirty", Array.from(drafts).some(([id, draft]) =>
+      draft.trim() !== (data.notes.find(note => note.version === id)?.text || "")));
+  };
+  const selectVersion = () => {
+    version = versions ? versions.value : data.version;
+    saved = data.notes.find(note => note.version === version);
+    text.value = drafts.get(version) ?? saved?.text ?? "";
+    message.hidden = true;
+    update();
+  };
+  versions?.addEventListener("change", selectVersion);
+  text.addEventListener("input", () => { drafts.set(version, text.value); update(); });
+  selectVersion();
+  const form = el("form", { class: "item-note-form", onsubmit: async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    const value = text.value.trim();
+    sending = text.disabled = true;
+    if (versions) versions.disabled = true;
+    message.hidden = true;
+    update();
+    try {
+      await post("notes", { item, version, text: value, updated: saved?.updated || "" });
+      showNotePresence(item, Boolean(value) || data.notes.some(note => note.version !== version));
+      if (dialog.open && dialog.contains(form)) dialog.close();
+      toast(value ? "Note saved." : "Note removed.");
+    } catch (error) {
+      message.textContent = error.message;
+      message.hidden = false;
+    } finally {
+      sending = text.disabled = false;
+      if (versions) versions.disabled = false;
+      if (dialog.open && dialog.contains(form)) update();
+    }
+  } },
+    versions && el("div", { class: "item-note-version" }, el("label", { for: versions.id }, "Version"), versions),
+    text, el("p", { id: "item-note-hint", class: "item-note-hint" }, "Private to this local review. Your AI agent can look it up for context."),
+    message, el("div", { class: "item-note-actions" }, btn("Cancel", () => dialog.close()), save));
+  return form;
+}
+
 function renderItem(item) {
   const card = item.sweep ? null : item;
+  const finding = card?.kind === "finding";
+  const frames = framesFor(item);
+  const shot = finding && frames.find(frame => frame.kind === "shot" && frame.e.status !== "unverified" &&
+    !frame.e.flaky && (frame.before || frame.after));
+  const codeButton = card && itemCodeButton(card);
+  const notesButton = !staticReview && itemNotesButton(item);
+  const viewShots = shot && btn([icon("full", 15), "View screenshots"], event => showScreenshots(shot, event.currentTarget),
+    { class: "btn", "aria-haspopup": "dialog", "data-focus": "finding-screenshots" });
   const head = el("div", { class: "item-head" },
     card && itemNotes(card).map(([cls, name, text]) => el("p", { class: "note " + cls }, icon(name, 15, 1.8), text)),
     item.sweep && el("p", { class: "note" }, icon("clock", 15, 1.8), "Visual sweep: Vire captured this page to catch side effects. There is nothing to approve."),
-    el("div", { class: "item-title" }, el("h1", {}, item.title), card && itemCodeButton(card)),
-    card && pairText(card).length && el("dl", { class: "pair-text" }, pairText(card).map(([label, text], index) =>
-      [el("dt", { class: index ? "now" : "" }, label), el("dd", { class: index ? "now" : "" }, text)])));
+    el("div", { class: "item-title" }, el("h1", {}, item.title),
+      (codeButton || viewShots || notesButton) && el("div", { class: "item-tools" }, viewShots, codeButton, notesButton)),
+    finding ? renderFindingFacts(card) : card && renderPairText(card));
   const parts = [head, card && !staticReview && renderConversation(card)];
-  const frames = framesFor(item);
   if (frames.length) parts.push(renderStage(item, frames));
   else S.frame.delete(item.id);
   if (card) {
     parts.push(el("div", { class: "details" },
-      el("button", { type: "button", class: "disclose", "aria-expanded": String(S.details), "data-focus": "details",
-        onclick: () => toggleDetails(card.id) }, icon("right", 12, 2.2), "Details"),
-      S.details && el("dl", { class: "facts" }, detailRows(card).flatMap(([label, value, menu]) =>
+      el("button", { type: "button", class: "disclose", "aria-expanded": String(S.details), "aria-controls": "item-details", "data-focus": "details",
+        onclick: () => toggleDetails(card.id) }, "Details", icon("right", 16, 2)),
+      el("dl", { class: "facts", id: "item-details", hidden: !S.details }, S.details && detailRows(card).flatMap(([label, value, menu]) =>
         [el("dt", { class: menu && "detail-file-label" }, label, menu), el("dd", {}, value)]))));
   }
   return el("div", { class: "stack", style: { gap: "22px" } }, parts);
+}
+
+function renderFindingFacts(card) {
+  const [status, description] = {
+    verified: ["Verified", "Observed in captured evidence"],
+    inferred: ["Inferred", "Based on the code changes"],
+    unverified: ["Unverified", "The author reported this"]
+  }[card.status] || ["Unverified", "No evidence status recorded"];
+  return el("div", { class: "finding-facts" },
+    el("p", { class: "finding-evidence" }, el("strong", {}, status), description),
+    el("dl", {}, [
+      ["scenario", "Scenario", card.scenario],
+      ["expected", "Expected result", card.expected],
+      ["failure", status === "Verified" ? "Observed failure" : "Likely failure", card.failure]
+    ].map(([kind, label, value]) => el("div", { class: kind }, el("dt", {}, label), el("dd", {}, value)))));
 }
 
 function renderStage(item, frames) {
@@ -1606,6 +2306,8 @@ function renderStage(item, frames) {
   S.frame.set(item.id, f.key);
   const setFrame = i => { S.frame.set(item.id, frames[i].key); S.box = S.box && S.box.key === frames[i].key ? S.box : null; render(); };
   const isShot = f.kind === "shot" && Boolean(f.before || f.after);
+  const isText = f.kind === "text";
+  const fullText = S.fullText.has(f.key);
   const can = { pair: true, swipe: isShot && Boolean(f.before && f.after), diff: isShot && Boolean(f.diff) };
   const mode = S.marking ? "pair" : can[S.mode] ? S.mode : "pair";
   const title = frames.length > 1 ? el("label", { class: "frame-picker" }, "Evidence",
@@ -1614,8 +2316,14 @@ function renderStage(item, frames) {
   const head = el("div", { class: "stage-head" },
     el("div", { class: "frame-title" }, title,
       f.kind === "shot" && f.px === 0 && el("span", { class: "muted" }, "No change"),
-      f.kind === "http" && f.label && el("span", { class: "muted" }, f.label)),
+      isText && f.label && el("span", { class: "muted" }, f.label)),
     el("div", { class: "grow" }),
+    isText && el("div", { class: "tabs", role: "group", "aria-label": "Text comparison" },
+      [["Changes", false], ["Full text", true]].map(([label, full]) => btn(label, () => {
+        if (full === fullText) return;
+        if (full) S.fullText.add(f.key); else S.fullText.delete(f.key);
+        render();
+      }, { class: "seg", "aria-pressed": String(full === fullText), "data-focus": "text-mode:" + full }))),
     isShot && el("div", { class: "tabs", role: "group", "aria-label": "How to compare" },
       [["pair", "Side by side"], ["swipe", "Swipe"], ["diff", "Pixel diff"]].map(([key, label]) => el("button", { type: "button", class: "seg",
         "aria-pressed": String(mode === key), disabled: !can[key], "data-focus": "mode:" + key,
@@ -1623,20 +2331,153 @@ function renderStage(item, frames) {
     isShot && !S.marking && btn([icon("full", 15), "Enlarge"], event => showScreenshots(f, event.currentTarget),
       { class: "btn", "aria-haspopup": "dialog", "data-focus": "stage-preview:" + f.key }));
   let body;
-  if (f.kind === "http") body = el("div", { class: "code-pair" },
-    el("div", {}, "Before", el("pre", { class: "code mono scroll" }, f.before || "")),
-    el("div", { class: "after" }, "After", el("pre", { class: "code mono now scroll" }, f.after || "")));
-  else if (!isShot) body = el("div", { class: "shot missing" }, f.e && f.e.problem ? f.e.problem : "Vire has not captured this yet.");
+  if (isText) body = fullText ? fullTextEvidence(f) : textEvidenceDiff(f);
+  else if (!isShot) body = el("div", { class: "shot missing problem-text" }, f.e?.problem || "Vire has not captured this yet.");
   else if (mode === "swipe") body = swipeView(f);
   else if (mode === "diff") body = el("div", { class: "solo" },
     el("div", { class: "shot" }, shotImg(f.diff, "After, with changed pixels in pink: " + f.title)),
     el("p", { class: "px" }, el("i", { "aria-hidden": "true" }), f.px ? f.px.toLocaleString("en-US") + " pixels changed" : "No pixels changed"));
   else body = pairView(f);
   const notes = [
-    f.e && f.e.problem && isShot && el("p", { class: "stage-note warn" }, f.e.problem),
+    f.e?.problem && (isShot || isText) && el("p", { class: "stage-note warn" }, f.e.problem),
     f.e && f.e.flaky && el("p", { class: "stage-note warn" }, "Captures of this differed between runs, so treat it as unsure.")
   ];
   return el("section", { class: "stage", "aria-label": "What Vire captured" }, head, el("div", { class: "stage-in" }, body, notes));
+}
+
+function fullTextEvidence({ before, after }) {
+  const side = (title, raw, current) => el("div", { class: current ? "after" : null }, el("span", {}, title),
+    el("pre", { class: "code scroll" + (current ? " now" : ""), tabindex: "0", "aria-label": title }, raw ?? ""));
+  return el("div", { class: "code-pair" }, side("Before", before), side("After", after, true));
+}
+
+function capturedTextLines(text) {
+  return text === "" ? [] : text.replace(/\r\n/g, "\n").split("\n");
+}
+
+function sharedTextEdges(before, after) {
+  const limit = Math.min(before.length, after.length);
+  let head = 0, tail = 0;
+  while (head < limit && before[head] === after[head]) head++;
+  while (tail < limit - head && before[before.length - 1 - tail] === after[after.length - 1 - tail]) tail++;
+  return { head, tail };
+}
+
+function compareCapturedLines(before, after) {
+  const { head, tail } = sharedTextEdges(before, after);
+  const oldEnd = before.length - tail, newEnd = after.length - tail;
+  const height = oldEnd - head, width = newEnd - head;
+  const stride = width + 1;
+  // Captures can contain thousands of very short lines. Bound the alignment work.
+  const align = height && width && (height + 1) * stride <= 1_000_000;
+  const lengths = align ? new Uint16Array((height + 1) * stride) : null;
+  if (lengths) for (let y = height - 1; y >= 0; y--) {
+    for (let x = width - 1; x >= 0; x--) {
+      const cell = y * stride + x;
+      lengths[cell] = before[head + y] === after[head + x] ? lengths[cell + stride + 1] + 1
+        : Math.max(lengths[cell + stride], lengths[cell + 1]);
+    }
+  }
+  const rows = [];
+  let old = 0, next = 0;
+  function push(mark) {
+    const text = mark === "+" ? after[next] : before[old];
+    rows.push({ mark, text, old: mark === "+" ? null : ++old, next: mark === "-" ? null : ++next });
+  }
+  function nearby(lines, from, end, text) {
+    for (let i = from + 1; i < Math.min(end, from + 17); i++) {
+      if (lines[i] === text) return i - from;
+    }
+    return Infinity;
+  }
+  while (old < head) push(" ");
+  while (old < oldEnd && next < newEnd) {
+    if (before[old] === after[next]) push(" ");
+    else if (lengths) {
+      const cell = (old - head) * stride + next - head;
+      push(lengths[cell + stride] >= lengths[cell + 1] ? "-" : "+");
+    } else {
+      const removed = nearby(before, old, oldEnd, after[next]);
+      const added = nearby(after, next, newEnd, before[old]);
+      if (removed === Infinity && added === Infinity) {
+        push("-");
+        push("+");
+      } else push(removed <= added ? "-" : "+");
+    }
+  }
+  while (old < oldEnd) push("-");
+  while (next < newEnd) push("+");
+  while (old < before.length) push(" ");
+  return rows;
+}
+
+function evidenceLinePair(before, after) {
+  const beforeChars = Array.from(before.text), afterChars = Array.from(after.text);
+  const { head, tail } = sharedTextEdges(beforeChars, afterChars);
+  const context = 64;
+  for (const [row, chars] of [[before, beforeChars], [after, afterChars]]) {
+    const end = chars.length - tail;
+    row.parts = [head > context && "…", chars.slice(Math.max(0, head - context), head).join(""),
+      end > head && el("mark", { class: "evidence-edit" }, chars.slice(head, end).join("")),
+      chars.slice(end, end + context).join(""), tail > context && "…"];
+  }
+}
+
+function textEvidenceDiff({ before = "", after = "", e }) {
+  const oldLines = capturedTextLines(before), newLines = capturedTextLines(after);
+  const rows = compareCapturedLines(oldLines, newLines);
+  const changes = rows.flatMap((row, i) => row.mark === " " ? [] : [i]);
+  if (!changes.length) {
+    const message = !before && !after ? "There is no captured text to compare."
+      : before === after ? "The captured text is the same on both sides." : "Only the line endings differ.";
+    return el("p", { class: "text-evidence-message" }, message);
+  }
+
+  const limit = 400;
+  const shown = new Set();
+  for (const index of changes.slice(0, limit)) {
+    for (let i = Math.max(0, index - 2); i <= Math.min(rows.length - 1, index + 2); i++) shown.add(i);
+  }
+  const content = [];
+  function addRows(block) {
+    const removed = block.filter(row => row.mark === "-"), added = block.filter(row => row.mark === "+");
+    if (removed.length === added.length) removed.forEach((row, i) => evidenceLinePair(row, added[i]));
+    content.push(...diffLines([...removed, ...added], "inline"));
+  }
+  let block = [], hidden = 0;
+  for (let i = 0; i < (changes[limit] ?? rows.length); i++) {
+    const row = rows[i];
+    if (row.mark !== " ") {
+      if (hidden) content.push(unchangedEvidenceLines(hidden));
+      hidden = 0;
+      block.push(row);
+      continue;
+    }
+    if (block.length) {
+      addRows(block);
+      block = [];
+    }
+    if (!shown.has(i)) hidden++;
+    else {
+      if (hidden) content.push(unchangedEvidenceLines(hidden));
+      hidden = 0;
+      if (row.text.length > 150) row.text = row.text.slice(0, 150) + "…";
+      content.push(diffLine("inline", row));
+    }
+  }
+  if (block.length) addRows(block);
+  if (hidden) content.push(unchangedEvidenceLines(hidden));
+  const request = e?.kind === "http" && !shown.has(0) && oldLines[0] === newLines[0] && /^[A-Z]+ \/\S+$/.test(oldLines[0]) ? oldLines[0] : "";
+  const oldStatus = oldLines[oldLines.indexOf("") + 1], newStatus = newLines[newLines.indexOf("") + 1];
+  const sharedStatus = oldStatus === newStatus && /^\d{3}(?: |$)/.test(oldStatus) ? oldStatus : "";
+  return el("div", { class: "text-evidence" },
+    request && el("p", { class: "text-evidence-request mono" }, [request, sharedStatus].filter(Boolean).join(" · ")),
+    el("div", { class: "diff-pane text-evidence-diff mono scroll", role: "region", tabindex: "0", "aria-label": "Captured text changes" }, content),
+    changes.length > limit && el("p", { class: "stage-note" }, "Showing the first " + limit + " changed lines. Open Full text to see the rest."));
+}
+
+function unchangedEvidenceLines(count) {
+  return el("div", { class: "text-evidence-gap" }, count === 1 ? "1 unchanged line hidden" : count + " unchanged lines hidden");
 }
 function shotImg(src, alt, attrs) {
   const img = el("img", { src: reviewResource(src), alt, draggable: "false", ...attrs });
@@ -1703,7 +2544,7 @@ function pairView(f) {
     el("figure", {}, el("figcaption", {}, "Before"),
       f.before ? open("before") : el("div", { class: "shot missing" }, "Not on the old version")),
     el("figure", {}, el("figcaption", { class: "after" }, "After", S.marking && el("span", { class: "mark-hint" }, "Drag to mark an area")),
-      after || el("div", { class: "shot missing" }, "No after screenshot")));
+      after || el("div", { class: "shot missing problem-text" }, "No after screenshot")));
 }
 function markable(container, frame) {
   const box = el("div", { class: "box", hidden: true });
@@ -1767,7 +2608,7 @@ async function decide(card, kind, text) {
   if (S.sending) return;
   const body = { card: card.id, revision: card.revision, action: ACTION[kind], text: text || "" };
   const frame = currentFrame(card);
-  if (kind !== "approve" && S.box && frame && S.box.key === frame.key) {
+  if (kind !== "approve" && kind !== "accept-risk" && S.box && frame && S.box.key === frame.key) {
     body.image = S.box.image;
     body.box = { x: S.box.x, y: S.box.y, width: S.box.width, height: S.box.height };
   }
@@ -1775,7 +2616,7 @@ async function decide(card, kind, text) {
   try {
     await post("feedback", body);
   } catch (error) {
-    toast(error.message);
+    toast(error.message, { problem: true });
     return;
   } finally { S.sending = false; }
   try {
@@ -1791,16 +2632,24 @@ async function decide(card, kind, text) {
     const next = nextUndecided(card.id);
     if (next) go(next);
     else render();
-  } catch (error) { render(); toast("Feedback saved. Refresh the review to see it."); }
+  } catch (error) { render(); toast("Feedback saved. Refresh the review to see it.", { problem: true }); }
 }
 
 function renderDock(item) {
   const dock = $("dock");
+  if (S.changes) {
+    dock.hidden = true;
+    return;
+  }
   const { total, done, started } = progress();
   const allDone = total > 0 && done === total;
   const finish = !staticReview && review.reviewedRound !== review.round;
   let row;
   if (!item) {
+    if (hasQuickReview() && (pendingFindings().length || staticReview && todoCards().some(card => card.kind === "finding"))) {
+      dock.hidden = true;
+      return;
+    }
     const firstId = nextUndecided(null) || (staticReview && todoCards()[0]?.id);
     row = el("div", { class: "dock-row" },
       firstId ? btn([started ? "Continue review" : "Start review", icon("arrow", 16)], () => go(firstId),
@@ -1815,21 +2664,22 @@ function renderDock(item) {
       btn(["Next", icon("right", 15)], () => go(nextItem(item.id)), { "data-focus": "next-item" }));
   } else if (S.compose) {
     const question = S.compose === "question";
-    const connection = question && agentConnectionPrompt({ composing: true });
+    const fix = S.compose === "request-fix";
+    const connection = agentConnectionPrompt({ composing: true });
     const color = question ? "var(--question)" : "var(--change)";
     const fillColor = question ? TONE.question : TONE.change;
     const frame = currentFrame(item);
     const canMark = frame && frame.kind === "shot" && frame.after;
     const marked = S.box && frame && S.box.key === frame.key;
-    const note = el("textarea", { id: "note", rows: 2, maxlength: 8000, "aria-describedby": question ? "question-delivery" : null,
+    const note = el("textarea", { id: "note", rows: 2, maxlength: 8000, "aria-describedby": connection ? null : "feedback-delivery",
       placeholder: question ? "What do you want to know?" : "What should change?" });
     note.value = S.draft;
-    const send = btn("Send", () => { if (S.draft.trim()) decide(item, S.compose, S.draft.trim()); },
+    const send = btn(fix ? "Send fix request" : "Send", () => { if (S.draft.trim()) decide(item, S.compose, S.draft.trim()); },
       { class: "btn strong", disabled: !S.draft.trim(), style: { background: fillColor, borderColor: fillColor, color: "var(--on-solid)" } });
     note.addEventListener("input", () => { S.draft = note.value; send.disabled = !S.draft.trim(); });
     row = el("div", { class: "compose" },
-      el("label", { for: "note", style: { color } }, question ? "Ask a question" : "Request a change"),
-      connection || (question && el("p", { id: "question-delivery", class: "dock-text" }, questionDeliveryHint())), note,
+      el("label", { for: "note", style: { color } }, question ? "Ask a question" : fix ? "Request fix" : "Request a change"),
+      connection || el("p", { id: "feedback-delivery", class: "dock-text" }, feedbackDeliveryHint()), note,
       el("div", { class: "dock-row" },
         canMark && btn([svg("svg", { width: 15, height: 15, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", "stroke-width": 1.7, "aria-hidden": "true" },
           svg("rect", { x: 3, y: 3, width: 14, height: 14, rx: 2, "stroke-dasharray": "3 2.6" })),
@@ -1842,20 +2692,33 @@ function renderDock(item) {
         btn("Cancel", () => { Object.assign(S, { compose: null, draft: "", marking: false, box: null }); render(); }, { "data-focus": "cancel" }),
         send));
   } else {
-    const v = verdictOf(item);
+    const finding = item.kind === "finding";
+    const ask = () => btn([icon("question", 16, 2, { stroke: "var(--question)" }), "Ask a question"], startQuestion, { class: "btn big", "data-focus": "ask" });
+    const hasConversation = finding && feedbackFor(item).some(f => f.action === "question" || isChangeRequest(f));
+    const v = reviewDecision(item);
     if (v) {
-      const [status, label] = v.kind === "question" ? questionStatus(v.f) : ["", v.f.text ? "“" + v.f.text + "”" : "Saved."];
+      const [status, label] = isWebFollowUp(v.f) ? feedbackStatus(v.f) : ["", v.f.text ? "“" + v.f.text + "”" : "Saved."];
       row = el("div", { class: "dock-row" },
-        el("span", { class: "verdict" }, el("span", { class: "verdict-dot", "aria-hidden": "true", style: { background: TONE[v.kind] } }, icon(v.kind, 12, 2.6)), WORD[v.kind]),
+        el("span", { class: "verdict" }, el("span", { class: "verdict-dot", "aria-hidden": "true", style: { background: TONE[v.kind] } }, icon(verdictIcon(v.kind), 12, 2.6)), WORD[v.kind]),
         el("span", { class: "dock-text fill " + status }, label),
+        finding && !hasConversation && ask(),
         btn("Change my call", () => { S.reopen.add(item.id); render(); }, { class: "btn plain", "data-focus": "undo" }),
         allDone && finish ? btn("Finish round", finishRound, { class: "btn yellow" })
           : btn(["Next", icon("right", 15)], () => go(nextItem(item.id)), { "data-focus": "next-item" }));
+    } else if (finding) {
+      row = el("div", { class: "dock-row" },
+        btn([icon("change", 16, 2), "Request fix"], () => startFeedback("request-fix", item.expected.slice(0, 8000)),
+          { class: "btn big light", "data-focus": "request-fix" }),
+        btn([icon("flag", 16, 2), "Accept risk"], () => decide(item, "accept-risk"),
+          { class: "btn big", "data-focus": "accept-risk" }),
+        !hasConversation && ask(),
+        el("div", { class: "grow" }),
+        btn(["Skip", icon("right", 15)], () => go(nextItem(item.id)), { class: "btn big plain", "data-focus": "skip" }));
     } else {
       row = el("div", { class: "dock-row" },
         btn([icon("approve", 16, 2.4), "Approve"], () => decide(item, "approve"), { class: "btn big light", "data-focus": "approve" }),
-        btn([icon("question", 16, 2, { stroke: "var(--question)" }), "Ask a question"], startQuestion, { class: "btn big", "data-focus": "ask" }),
-        btn([icon("change", 16, 2, { stroke: "var(--change)" }), "Request a change"], () => { S.compose = "change"; render(); $("note").focus(); }, { class: "btn big", "data-focus": "change" }),
+        ask(),
+        btn([icon("change", 16, 2, { stroke: "var(--change)" }), "Request a change"], () => startFeedback("change"), { class: "btn big", "data-focus": "change" }),
         el("div", { class: "grow" }),
         btn(["Skip", icon("right", 15)], () => go(nextItem(item.id)), { class: "btn big plain", "data-focus": "skip" }));
     }
@@ -1876,7 +2739,7 @@ function dismissOnBackdrop(dialog) {
   let startedOutside = false;
   dialog.addEventListener("pointerdown", event => { startedOutside = outside(event); });
   dialog.addEventListener("click", event => {
-    if (startedOutside && outside(event)) dialog.close();
+    if (startedOutside && outside(event) && !dialog.hasAttribute("data-dirty")) dialog.close();
     startedOutside = false;
   });
 }
@@ -1930,9 +2793,13 @@ if (staticReview) {
   const heading = el("h1", { class: "reviews-home-title" },
     el("span", {}, "Vi"), "be ", el("span", {}, "re"), "views");
   document.title = heading.textContent + " · Vire";
-  const list = el("div", { class: "review-library" });
-  fill($("content"), heading, list);
+  const steps = el("ol", { class: "reviews-home-steps", "aria-label": "Get started with Vire" },
+    el("li", {}, "Run ", el("code", {}, "vire init"), " in the repository you want to review."),
+    el("li", {}, "Tell your AI agent what to review. Try “Review my current branch with Vire.”"));
+  const list = el("div", { class: "review-library review-home-library" });
+  fill($("content"), el("div", { class: "intro" }, heading, steps), list);
   loadReviewList(list);
+  if (reviewsRoot) setInterval(() => loadReviewList(list, true), 4000);
 } else if (!reviewsRoot) {
   $("rail").hidden = true;
   $("loading").replaceWith(reviewAccessPrompt());
@@ -1946,7 +2813,13 @@ if (staticReview) {
       await refresh();
       const loading = $("loading");
       if (loading && review) loading.remove();
-    } catch (error) { const loading = $("loading"); if (loading) loading.textContent = error.message; }
+    } catch (error) {
+      const loading = $("loading");
+      if (loading) {
+        loading.textContent = error.message;
+        loading.classList.add("problem-text");
+      }
+    }
     finally { refreshing = false; }
   };
   update();

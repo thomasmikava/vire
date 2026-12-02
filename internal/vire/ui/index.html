@@ -24,7 +24,10 @@
       <button id="theme-toggle" class="btn icon theme-toggle" type="button" aria-label="Switch to light mode" hidden></button>
     </header>
     <div class="cols">
-      <nav id="rail" class="rail scroll" aria-label="Changes"></nav>
+      <nav id="rail" class="rail" aria-label="Changes">
+        <div id="rail-nav" class="rail-nav"></div>
+        <div id="rail-items" class="rail-items scroll"></div>
+      </nav>
       <main id="main" class="main scroll">
         <div id="content" class="pad" tabindex="-1">
           <div id="loading" class="loading" role="status">Opening review…</div>
@@ -40,6 +43,7 @@
   </dialog>
   <dialog id="screenshot-dialog" class="screenshot-dialog" aria-labelledby="screenshot-title"></dialog>
   <dialog id="item-code-dialog" class="item-code-dialog" aria-labelledby="item-code-title"></dialog>
-  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <dialog id="item-notes-dialog" class="item-notes-dialog" aria-labelledby="item-notes-title"></dialog>
+  <dialog id="review-evidence-dialog" class="review-evidence-dialog" aria-labelledby="review-evidence-title"></dialog>
 </body>
 </html>

@@ -160,7 +160,11 @@ func TestSourceDiffUsesReviewSnapshotAndIncludesUnlinkedFiles(t *testing.T) {
 	}
 	want := []changedSource{{Path: "[literal].txt", Status: "A"}, {Path: "l.txt", Status: "A"}, {Path: "remove.txt", Status: "D"},
 		{Path: renamed, OldPath: "views/old.txt", Status: "R"}}
-	if listing.Working || !slices.Equal(listing.Files, want) {
+	sameSource := func(got, expected changedSource) bool {
+		return hexID(got.Fingerprint, 64) && got.Path == expected.Path &&
+			got.OldPath == expected.OldPath && got.Status == expected.Status
+	}
+	if listing.Working || !slices.EqualFunc(listing.Files, want, sameSource) {
 		t.Fatalf("got files %+v, want %+v", listing, want)
 	}
 	query.Set("file", renamed)

@@ -17,14 +17,153 @@ import (
 )
 
 type changedSource struct {
-	Path    string `json:"path"`
-	OldPath string `json:"oldPath,omitempty"`
-	Status  string `json:"status"`
+	Path        string `json:"path"`
+	OldPath     string `json:"oldPath,omitempty"`
+	Status      string `json:"status"`
+	Fingerprint string `json:"fingerprint,omitempty"`
 }
 
 type changedSources struct {
 	Files   []changedSource `json:"files"`
 	Working bool            `json:"working"`
+	Saved   bool            `json:"saved,omitempty"`
+}
+
+type fileViewRequest struct {
+	Path        string       `json:"path"`
+	Fingerprint string       `json:"fingerprint"`
+	Viewed      *bool        `json:"viewed"`
+	Ranges      *[]lineRange `json:"ranges,omitempty"`
+}
+
+type folderViewRequest struct {
+	Folder   string `json:"folder"`
+	Base     string `json:"base"`
+	Head     string `json:"head"`
+	Card     string `json:"card,omitempty"`
+	Revision int    `json:"revision,omitempty"`
+	Viewed   *bool  `json:"viewed"`
+}
+
+var errFileComparisonChanged = errors.New("This file changed. Review its latest diff and mark it again.")
+var errFolderComparisonChanged = errors.New("This folder's changes were updated. Check the latest file list and try again.")
+var errFileViewsNeedSnapshot = errors.New("Save a working snapshot to mark files as viewed.")
+
+// Commits and saved working snapshots are immutable. Older reviews of the
+// checked-out base can still display live changes, which cannot be marked.
+func sourceComparison(s store, review Review) (repository, []string) {
+	base, head := review.Commits.MergeBase, review.Commits.Head
+	if (!hexID(base, 40) && !hexID(base, 64)) || (!hexID(head, 40) && !hexID(head, 64)) {
+		return repository{}, nil
+	}
+	refs := []string{base, head}
+	if review.Working {
+		return s.snapshotRepository(), refs
+	}
+	if base == head {
+		if checkout, ok := s.repo.reviewCheckout(review.Branch, head); ok {
+			return checkout, refs[:1]
+		}
+	}
+	return s.repo, refs
+}
+
+func setFileViewed(s store, request fileViewRequest) error {
+	return updateFileViews(s, *request.Viewed, request.Ranges, func(_ *Review, paths []gitPath) ([]gitPath, error) {
+		index := slices.IndexFunc(paths, func(path gitPath) bool {
+			return path.current == request.Path && path.fingerprint == request.Fingerprint
+		})
+		if index < 0 {
+			return nil, errFileComparisonChanged
+		}
+		return paths[index : index+1], nil
+	})
+}
+
+func setFolderViewed(s store, request folderViewRequest) error {
+	return updateFileViews(s, *request.Viewed, nil, func(review *Review, paths []gitPath) ([]gitPath, error) {
+		if review.Commits.MergeBase != request.Base || review.Commits.Head != request.Head {
+			return nil, errFolderComparisonChanged
+		}
+		var sources map[string]bool
+		if request.Card != "" {
+			index := slices.IndexFunc(review.Cards, func(card Card) bool {
+				return card.ID == request.Card && card.Revision == request.Revision && card.Change != "removed"
+			})
+			if index < 0 {
+				return nil, errFolderComparisonChanged
+			}
+			sources = make(map[string]bool, len(review.Cards[index].Sources))
+			for _, source := range review.Cards[index].Sources {
+				sources[source] = true
+			}
+		}
+		prefix := request.Folder + "/"
+		matches := slices.DeleteFunc(paths, func(path gitPath) bool {
+			return !strings.HasPrefix(path.current, prefix) || sources != nil && !sources[path.current]
+		})
+		if len(matches) == 0 {
+			return nil, errFolderComparisonChanged
+		}
+		return matches, nil
+	})
+}
+
+func updateFileViews(s store, viewed bool, ranges *[]lineRange, selectPaths func(*Review, []gitPath) ([]gitPath, error)) error {
+	_, err := s.update(func(review *Review) error {
+		repo, refs := sourceComparison(s, *review)
+		if review.Round == 0 || len(refs) == 0 {
+			return errFileComparisonChanged
+		}
+		if len(refs) == 1 {
+			return errFileViewsNeedSnapshot
+		}
+		paths, err := repo.diffPaths(refs)
+		if err != nil {
+			return err
+		}
+		targets, err := selectPaths(review, paths)
+		if err != nil {
+			return err
+		}
+		if viewed && review.FileViews == nil {
+			review.FileViews = make(map[string]string, len(targets))
+		}
+		for _, target := range targets {
+			if ranges != nil {
+				if err := updateFilePartView(review, repo, refs, target, *ranges, viewed); err != nil {
+					return err
+				}
+				continue
+			}
+			delete(review.FilePartViews, target.current)
+			if viewed {
+				review.FileViews[target.current] = target.fingerprint
+			} else {
+				delete(review.FileViews, target.current)
+			}
+		}
+		return nil
+	})
+	return err
+}
+
+func unviewedFiles(s store, review Review) (int, error) {
+	repo, refs := sourceComparison(s, review)
+	if len(refs) != 2 {
+		return 0, nil
+	}
+	paths, err := repo.diffPaths(refs)
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, path := range paths {
+		if review.FileViews[path.current] != path.fingerprint {
+			count++
+		}
+	}
+	return count, nil
 }
 
 type sourceHunk struct {
@@ -63,7 +202,7 @@ func (r repository) syntaxBlob(commit, path string) string {
 
 func (r repository) sourceBlob(ctx context.Context, commit, path string, limit int) []byte {
 	object := commit + ":" + path
-	size, err := gitCommand(ctx, r.root, "cat-file", "-s", object).Output()
+	size, err := r.command(ctx, r.root, "cat-file", "-s", object).Output()
 	if err != nil {
 		return nil
 	}
@@ -71,7 +210,7 @@ func (r repository) sourceBlob(ctx context.Context, commit, path string, limit i
 	if err != nil || n > limit {
 		return nil
 	}
-	data, err := gitCommand(ctx, r.root, "cat-file", "blob", object).Output()
+	data, err := r.command(ctx, r.root, "cat-file", "blob", object).Output()
 	if err != nil || len(data) > limit {
 		return nil
 	}
@@ -91,20 +230,12 @@ func serveSourceDiff(w http.ResponseWriter, r *http.Request, s store) {
 		http.Error(w, "The review commits have changed", http.StatusConflict)
 		return
 	}
-	if (!hexID(base, 40) && !hexID(base, 64)) || (!hexID(head, 40) && !hexID(head, 64)) {
+	repo, refs := sourceComparison(s, review)
+	if len(refs) == 0 {
 		http.Error(w, "The review has no Git comparison", http.StatusNotFound)
 		return
 	}
-	refs := []string{base, head}
-	repo := s.repo
-	working := false
-	if base == head {
-		// A review of the checked-out base branch can contain worktree cards
-		// even though its saved Git comparison has the same base and head.
-		if checkout, ok := repo.reviewCheckout(review.Branch, head); ok {
-			repo, refs, working = checkout, refs[:1], true
-		}
-	}
+	working := len(refs) == 1
 	paths, err := repo.diffPaths(refs)
 	if err != nil {
 		http.Error(w, "The changed files are unavailable", http.StatusInternalServerError)
@@ -123,7 +254,7 @@ func serveSourceDiff(w http.ResponseWriter, r *http.Request, s store) {
 		seen := make(map[string]bool, len(paths))
 		for _, path := range paths {
 			seen[path.current] = true
-			files = append(files, changedSource{Path: path.current, OldPath: path.previous, Status: path.change[:1]})
+			files = append(files, changedSource{Path: path.current, OldPath: path.previous, Status: path.change[:1], Fingerprint: path.fingerprint})
 		}
 		for _, path := range untracked {
 			if !seen[path] {
@@ -134,7 +265,7 @@ func serveSourceDiff(w http.ResponseWriter, r *http.Request, s store) {
 			slices.SortFunc(files, func(a, b changedSource) int { return strings.Compare(a.Path, b.Path) })
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = encode(w, changedSources{Files: files, Working: working})
+		_ = encode(w, changedSources{Files: files, Working: working || review.Working, Saved: review.Working})
 		return
 	}
 	file := query.Get("file")
@@ -319,7 +450,7 @@ func serveDiffContext(w http.ResponseWriter, r *http.Request, repo repository, r
 }
 
 func (r repository) blobContext(ctx context.Context, commit, path string, start, count int) (diffContext, error) {
-	cmd := gitCommand(ctx, r.root, "cat-file", "blob", commit+":"+path)
+	cmd := r.command(ctx, r.root, "cat-file", "blob", commit+":"+path)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return diffContext{}, err

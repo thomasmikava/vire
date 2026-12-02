@@ -2,8 +2,12 @@ package vire
 
 import (
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 const savedReviewerSession = "c57d3883-4403-4ee7-82cc-f6a2ee6b9396"
@@ -40,6 +44,95 @@ func TestReviewerCapturesTheExactSavedSession(t *testing.T) {
 	}
 }
 
+func TestFollowUpAgentStartsOnFeedbackAndResumes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the two fake agent CLIs use a POSIX shell")
+	}
+	for _, host := range []string{"codex", "claude"} {
+		t.Run(host, func(t *testing.T) {
+			hub := reviewHub{dir: t.TempDir()}
+			s := inboxReview(t, t.TempDir(), "feature")
+			r, err := s.read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := t.TempDir()
+			executable := filepath.Join(bin, host)
+			script := `#!/bin/sh
+case "$*" in
+  *"$VIRE_TEST_SESSION"*) mode=resume ;;
+  *) mode=new ;;
+esac
+printf '%s\n' "$mode" > "$VIRE_TEST_DIR/$VIRE_WAKE_EVENT.mode"
+case "$1" in
+  exec) printf '{"type":"thread.started","thread_id":"%s"}\n' "$VIRE_TEST_SESSION" ;;
+  -p) printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$VIRE_TEST_SESSION" ;;
+esac
+while [ ! -f "$VIRE_TEST_DIR/$VIRE_WAKE_EVENT.reply" ]; do /bin/sleep 0.02; done
+`
+			if err := os.WriteFile(executable, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			t.Setenv("VIRE_TEST_DIR", bin)
+			t.Setenv("VIRE_TEST_SESSION", savedReviewerSession)
+			if err := hub.scheduleReviewer(s, host, r.Commits, true); err != nil {
+				t.Fatal(err)
+			}
+			var wakes sync.WaitGroup
+			hub.wakeAgent(t.Context(), s, time.Now(), &wakes)
+			if connection, err := hub.readConnection(s); err != nil || connection.Reviewer == nil ||
+				connection.Reviewer.Session != "" || !connection.Reviewer.prepared() || connection.Question != "" {
+				t.Fatalf("connecting should leave an idle agent for the saved review: %+v, %v", connection, err)
+			}
+
+			question := postQuestion(t, s, "Does this apply to old records?")
+			for _, action := range []string{"question", "request-fix"} {
+				feedback := question
+				mode := "new"
+				if action == "request-fix" {
+					_, err := s.update(func(r *Review) error {
+						r.Cards = append(r.Cards, Card{ID: "finding", Kind: "finding", Title: "A finding", Revision: 1})
+						return nil
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					feedback = Feedback{Action: action, Card: "finding", Revision: 1, Text: "Keep the current value."}
+					if err := addFeedback(s, &feedback); err != nil {
+						t.Fatal(err)
+					}
+					mode = "resume"
+				}
+				hub.wakeAgent(t.Context(), s, time.Now(), &wakes)
+				item := readInboxEvent(t, s)
+				incoming := item.Question
+				if mode == "resume" {
+					incoming = item.Request
+				}
+				if incoming == nil || incoming.ID != feedback.ID || item.Card == nil {
+					t.Fatalf("incorrect inbox feedback: %+v", item)
+				}
+				if _, err := replyToFeedback(s, feedback.ID, item.Claim, "Saved reply.", time.Now(), mode == "resume"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(bin, feedback.ID+".reply"), nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				waitForWakeOutcome(t, hub, s, "notified")
+				wakes.Wait()
+				actual, err := os.ReadFile(filepath.Join(bin, feedback.ID+".mode"))
+				if err != nil || strings.TrimSpace(string(actual)) != mode {
+					t.Fatalf("wanted %s session, got %q: %v", mode, actual, err)
+				}
+			}
+			if event := readInboxEvent(t, s); event.Status != "empty" {
+				t.Fatalf("handled feedback was queued again: %+v", event)
+			}
+		})
+	}
+}
+
 func TestReviewerUpdateRetainsSessionAndQueuesTheNewRevision(t *testing.T) {
 	hub := reviewHub{dir: t.TempDir()}
 	s := inboxReview(t, t.TempDir(), "feature")
@@ -57,7 +150,7 @@ func TestReviewerUpdateRetainsSessionAndQueuesTheNewRevision(t *testing.T) {
 	if err := writeJSON(hub.connectionPath(s), first); err != nil {
 		t.Fatal(err)
 	}
-	if err := hub.scheduleReviewer(s, "codex", r.Commits); err != nil {
+	if err := hub.scheduleReviewer(s, "codex", r.Commits, false); err != nil {
 		t.Fatal(err)
 	}
 	existing, err := hub.readConnection(s)
@@ -73,7 +166,7 @@ func TestReviewerUpdateRetainsSessionAndQueuesTheNewRevision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := hub.scheduleReviewer(s, "codex", r.Commits); err != nil {
+	if err := hub.scheduleReviewer(s, "codex", r.Commits, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := hub.finishPreparation(s, first, false, nil); err != nil {

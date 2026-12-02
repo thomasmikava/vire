@@ -101,7 +101,7 @@ func applyRecord(r *Review, in Input, hunks []Hunk, mode string) error {
 			return err
 		}
 		index := slices.IndexFunc(r.Cards, func(old Card) bool { return old.ID == card.ID })
-		if mode == "author" || mode == "draft" || (!r.AuthorBaseline && len(card.Hunks) > 0 && !slices.ContainsFunc(card.Hunks, func(id string) bool { return slices.Contains(r.IndependentHunks, id) })) {
+		if mode == "author" || mode == "draft" || (mode != "reviewer" && !r.AuthorBaseline && len(card.Hunks) > 0 && !slices.ContainsFunc(card.Hunks, func(id string) bool { return slices.Contains(r.IndependentHunks, id) })) {
 			r.Declared = slices.DeleteFunc(r.Declared, func(old Card) bool { return old.ID == card.ID })
 			if card.Kind == "behavior" {
 				r.Declared = append(r.Declared, card)
@@ -109,7 +109,8 @@ func applyRecord(r *Review, in Input, hunks []Hunk, mode string) error {
 		}
 		if index >= 0 {
 			old := r.Cards[index]
-			if old.Fingerprint == card.Fingerprint && old.Change != "removed" && old.Change != "pending" {
+			kindChanged := old.Kind != card.Kind && (old.Kind == "finding" || card.Kind == "finding")
+			if old.Fingerprint == card.Fingerprint && old.Change != "removed" && old.Change != "pending" && !kindChanged {
 				card.Change, card.Round, card.Revision = old.Change, old.Round, old.Revision
 				if reflect.DeepEqual(old, card) {
 					continue
@@ -140,6 +141,14 @@ func applyRecord(r *Review, in Input, hunks []Hunk, mode string) error {
 			return err
 		}
 		r.Journeys = *in.Journeys
+	}
+	if in.VisualStates != nil {
+		if err := recordVisualStates(r, *in.VisualStates, lookup); err != nil {
+			return err
+		}
+	}
+	if err := applyReviewOverview(r, in.Overview, in.Groups); err != nil {
+		return err
 	}
 	if len(in.Independent) > 0 || len(in.IndependentHunks) > 0 {
 		if len(in.IndependentHunks) == 0 {
@@ -184,6 +193,10 @@ func validateCard(card *Card, r *Review, hunks map[string]Hunk, mode string) err
 		return fmt.Errorf("invalid behavior key %q", card.Key)
 	}
 	switch card.Kind {
+	case "finding":
+		if strings.TrimSpace(card.Scenario) == "" || strings.TrimSpace(card.Expected) == "" || strings.TrimSpace(card.Failure) == "" || len(card.Hunks) == 0 {
+			return fmt.Errorf("finding %q needs a scenario, expected result, failure and hunks", card.ID)
+		}
 	case "behavior":
 		if card.Role == "" || card.Surface == "" || card.Trigger == "" || card.Before == "" || card.After == "" || len(card.Hunks) == 0 {
 			return fmt.Errorf("behavior card %q needs a role, surface, trigger, before, after and hunks", card.ID)
@@ -225,7 +238,7 @@ func validateCard(card *Card, r *Review, hunks map[string]Hunk, mode string) err
 	for _, id := range ids {
 		card.Sources = addUnique(card.Sources, hunks[id].Path)
 	}
-	if mode == "draft" && card.Status == "verified" {
+	if mode == "draft" && !r.Working && card.Status == "verified" {
 		return fmt.Errorf("working drafts cannot claim captured evidence")
 	}
 	for _, id := range card.Scenarios {
@@ -260,7 +273,7 @@ func missingCoverage(r Review, hunks []Hunk) []Hunk {
 			continue
 		}
 		if slices.ContainsFunc(r.Cards, func(c Card) bool {
-			return (c.Kind == "behavior" || c.Kind == "data" || c.Kind == "decision" || c.Kind == "architecture") && c.Change != "removed" && c.Change != "pending" && slices.Contains(c.Hunks, h.ID)
+			return slices.Contains([]string{"finding", "behavior", "data", "decision", "architecture"}, c.Kind) && c.Change != "removed" && c.Change != "pending" && slices.Contains(c.Hunks, h.ID)
 		}) {
 			continue
 		}

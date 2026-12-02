@@ -1,10 +1,14 @@
 ---
 name: vire-setup
-description: Set up Vire in this repository when asked to configure it or when a branch review has no Vire project config.
+description: Establish reusable Vire defaults when asked to configure a project.
 ---
 <!-- Installed by Vire -->
 
 Run `vire init` if needed. Init targets existing `.agents/` and `.claude/` directories at the repo root. Read `vire schema config`, the repository docs and manifests, existing test fixtures, and the project's run commands. Propose a `.vire/config.json` with the base, user-visible path patterns, and reproducible test startup, seed, roles, viewports, locales, clock, masks, and sweep scenarios where applicable. A project can derive its capture image from Vire's image and add its own dependencies. Configure commands as executable followed by arguments. Use per-OS overrides when genuinely needed.
+
+For a single review, follow “Work out how to capture the app” in the review skill and pass the proposed setup through `vire capture plan --setup`. A project config is optional for that workflow.
+
+Set `visualPaths` for sources that can materially change screens, including templates, styles, and relevant component paths. Keep API schemas and migrations in `visiblePaths`. A project with no graphical surfaces can set `visualPaths: []`.
 
 For a UI review, look for a route or component preview with synthetic data before falling back to the diff. Reuse an existing preview, browser fixture, or a harness that mounts the real component from each revision. Keep fixtures consistent across the comparison and say which services are mocked. Serve the app’s normal public assets in the capture environment and list essential web fonts in `webFonts` using CSS font shorthand.
 

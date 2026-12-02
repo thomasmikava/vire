@@ -27,12 +27,16 @@ const reviewFontLicense = "atkinson-hyperlegible-next-OFL.txt"
 const reviewSyntaxAsset = "syntax.js"
 const reviewSyntaxLicense = "syntax-LICENSE.txt"
 
+var errFindingsUndecided = errors.New("choose Request fix or Accept risk for each finding before finishing")
+var errRoundChanged = errors.New("The review changed. Check the latest round before finishing.")
+var errFilesUnviewed = errors.New("There are files left to view. Check the latest file progress before finishing.")
+
 // Include the local server API version as well as the assets, so reopening a
 // review replaces a previously running server with an incompatible API.
 var pageAssets = []string{"index.html", "app.js", "style.css", "code-review.js", reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense}
 
 var pageVersion = func() string {
-	data := []byte("review-hub-2")
+	data := []byte("review-hub-7")
 	for _, name := range pageAssets {
 		asset, _ := webAssets.ReadFile("ui/" + name)
 		data = append(data, asset...)
@@ -55,6 +59,58 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		switch path {
+		case "snapshot":
+			var request struct {
+				Adopt bool `json:"adopt"`
+			}
+			if r.ContentLength != 0 {
+				if err := decode(r.Body, &request); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
+			review, err := s.read()
+			if err != nil || !review.Working && !request.Adopt {
+				http.Error(w, "This review has no saved working snapshot.", http.StatusConflict)
+				return
+			}
+			config, _, _, err := configs(s.repo)
+			if err == nil {
+				_, err = refreshWorkingReview(r.Context(), s, config, "", request.Adopt)
+			}
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+		case "file-view", "folder-view":
+			var err error
+			if path == "file-view" {
+				var request fileViewRequest
+				if err := decode(r.Body, &request); err != nil || request.Path == "" ||
+					!hexID(request.Fingerprint, 64) || request.Viewed == nil {
+					http.Error(w, "Send a file, its comparison fingerprint, and a viewed state.", http.StatusBadRequest)
+					return
+				}
+				err = setFileViewed(s, request)
+			} else {
+				var request folderViewRequest
+				if err := decode(r.Body, &request); err != nil || request.Folder == "" ||
+					request.Base == "" || request.Head == "" || request.Viewed == nil {
+					http.Error(w, "Send a folder, its comparison revisions, and a viewed state.", http.StatusBadRequest)
+					return
+				}
+				err = setFolderViewed(s, request)
+			}
+			if err != nil {
+				if errors.Is(err, errFileComparisonChanged) || errors.Is(err, errFolderComparisonChanged) || errors.Is(err, errFileViewsNeedSnapshot) {
+					http.Error(w, err.Error(), http.StatusConflict)
+				} else if errors.Is(err, errInvalidViewedRanges) {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+				} else {
+					http.Error(w, "Vire could not save which files you viewed.", http.StatusInternalServerError)
+				}
+				return
+			}
 		case "feedback":
 			var f Feedback
 			if err := decode(r.Body, &f); err != nil {
@@ -66,16 +122,96 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 				http.Error(w, err.Error(), 400)
 				return
 			}
+		case "notes":
+			var note itemNote
+			if err := decode(r.Body, &note); err != nil {
+				http.Error(w, "Send the note and its item version.", http.StatusBadRequest)
+				return
+			}
+			if err := s.saveNote(note); err != nil {
+				switch {
+				case errors.Is(err, errNoteItemMissing):
+					http.Error(w, err.Error(), http.StatusNotFound)
+				case errors.Is(err, errNoteChanged):
+					http.Error(w, err.Error(), http.StatusConflict)
+				case errors.Is(err, errInvalidNote):
+					http.Error(w, err.Error(), http.StatusBadRequest)
+				default:
+					http.Error(w, "Vire could not save this note.", http.StatusInternalServerError)
+				}
+				return
+			}
+		case "find-lines":
+			var request struct {
+				Card        string `json:"card"`
+				Path        string `json:"path"`
+				Fingerprint string `json:"fingerprint"`
+				Revision    int    `json:"revision"`
+			}
+			if err := decode(r.Body, &request); err != nil {
+				http.Error(w, "Send the item and its file comparison.", http.StatusBadRequest)
+				return
+			}
+			if err := queueLineLookup(s, request.Card, request.Path, request.Fingerprint, request.Revision); err != nil {
+				code := http.StatusInternalServerError
+				if errors.Is(err, errLineLookupChanged) {
+					code = http.StatusConflict
+				}
+				http.Error(w, err.Error(), code)
+				return
+			}
+		case "capture-waiver":
+			var waiver struct {
+				Scope  string `json:"scope"`
+				Reason string `json:"reason"`
+			}
+			if err := decode(r.Body, &waiver); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			if err := waiveCapture(s, waiver.Scope, waiver.Reason); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
 		case "round":
+			var request struct {
+				Round         int  `json:"round"`
+				AllowUnviewed bool `json:"allowUnviewed"`
+			}
+			if r.ContentLength != 0 {
+				if err := decode(r.Body, &request); err != nil {
+					http.Error(w, err.Error(), http.StatusBadRequest)
+					return
+				}
+			}
 			_, err := s.update(func(v *Review) error {
 				if v.Round == 0 {
 					return errors.New("review is gone")
+				}
+				if hasUndecidedFindings(*v) {
+					return errFindingsUndecided
+				}
+				if request.Round != 0 && request.Round != v.Round {
+					return errRoundChanged
+				}
+				if request.Round != 0 && !request.AllowUnviewed {
+					count, err := unviewedFiles(s, *v)
+					if err != nil {
+						return err
+					}
+					if count > 0 {
+						return errFilesUnviewed
+					}
 				}
 				v.ReviewedRound = v.Round
 				return nil
 			})
 			if err != nil {
-				http.Error(w, err.Error(), 500)
+				status := http.StatusInternalServerError
+				if errors.Is(err, errFindingsUndecided) || errors.Is(err, errRoundChanged) || errors.Is(err, errFilesUnviewed) {
+					status = http.StatusConflict
+				}
+				http.Error(w, err.Error(), status)
 				return
 			}
 		case "approve":
@@ -102,6 +238,24 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 		return
 	}
 	switch path {
+	case "notes":
+		w.Header().Set("Cache-Control", "no-store")
+		item := r.URL.Query().Get("item")
+		if item == "" {
+			http.Error(w, "Choose a review item.", http.StatusBadRequest)
+			return
+		}
+		notes, err := s.notesForItem(item)
+		if errors.Is(err, errNoteItemMissing) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			http.Error(w, "Vire could not load notes for this item.", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = encode(w, notes)
 	case "agent":
 		presence, err := h.reviewAgentPresence(s)
 		if err != nil {
@@ -113,9 +267,16 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 		_ = json.NewEncoder(w).Encode(presence)
 	case "api":
 		w.Header().Set("Cache-Control", "no-store")
-		data, err := os.ReadFile(filepath.Join(s.dir, "review.json"))
-		if err != nil {
+		review, err := s.read()
+		if err != nil || review.Round == 0 {
 			http.Error(w, "Review is gone", 404)
+			return
+		}
+		readiness := s.reviewReadiness(review)
+		review.Readiness = &readiness
+		data, err := json.Marshal(review)
+		if err != nil {
+			http.Error(w, "Review is unavailable", http.StatusInternalServerError)
 			return
 		}
 		etag := `"` + digest(data) + `"`
@@ -133,6 +294,7 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 		if p.ID != "" {
 			p.Approved = approved(s, p.ID)
 		}
+		p.Setup = nil
 		_ = encode(w, p)
 	case "changes":
 		serveSourceDiff(w, r, s)
@@ -179,7 +341,8 @@ func imageName(name string) bool {
 }
 
 func addFeedback(s store, f *Feedback) error {
-	if !slices.Contains([]string{"approve", "question", "suggest"}, f.Action) || len(f.Text) > 8000 || f.Action != "approve" && strings.TrimSpace(f.Text) == "" {
+	if !slices.Contains([]string{"approve", "question", "suggest", "accept-risk", "request-fix"}, f.Action) ||
+		len(f.Text) > 8000 || (f.Action != "approve" && f.Action != "accept-risk" && strings.TrimSpace(f.Text) == "") {
 		return errors.New("choose an action and add a question or suggestion")
 	}
 	if f.Box != nil {
@@ -196,6 +359,9 @@ func addFeedback(s store, f *Feedback) error {
 			return errors.New("the card changed; refresh the page")
 		}
 		card := r.Cards[index]
+		if f.Action != "question" && (card.Kind == "finding") != findingDecision(f.Action) {
+			return errors.New("that decision is unavailable for this card")
+		}
 		if f.Image != "" {
 			allowed := false
 			for _, e := range r.Evidence {
@@ -214,7 +380,7 @@ func addFeedback(s store, f *Feedback) error {
 		}
 		f.ID, f.CardTitle, f.Created = token(), card.Title, time.Now().UTC().Format(time.RFC3339)
 		f.Commits, f.Answer = nil, nil
-		if f.Action == "question" {
+		if f.Action == "question" || f.changeRequest() {
 			commits := r.Commits
 			f.Commits = &commits
 		}
@@ -222,6 +388,19 @@ func addFeedback(s store, f *Feedback) error {
 		return nil
 	})
 	return err
+}
+
+func findingDecision(action string) bool {
+	return action == "request-fix" || action == "accept-risk"
+}
+
+func hasUndecidedFindings(r Review) bool {
+	return slices.ContainsFunc(r.Cards, func(card Card) bool {
+		return card.Kind == "finding" && card.Change != "removed" && card.Change != "pending" &&
+			!slices.ContainsFunc(r.Feedback, func(f Feedback) bool {
+				return f.Card == card.ID && f.Revision == card.Revision && findingDecision(f.Action)
+			})
+	})
 }
 
 func exportFeedback(s store, dest string, out io.Writer) error {
@@ -257,7 +436,10 @@ func feedbackMarkdown(r Review) string {
 		b.WriteString("No feedback yet.\n")
 	}
 	for _, f := range r.Feedback {
-		label := map[string]string{"approve": "Approve", "question": "Question", "suggest": "Suggest change"}[f.Action]
+		label := map[string]string{
+			"approve": "Approve", "question": "Question", "suggest": "Suggest change",
+			"request-fix": "Request fix", "accept-risk": "Accept risk",
+		}[f.Action]
 		fmt.Fprintf(&b, "## %s — %s\n\nCard: `%s`, revision %d\n\n", label, f.CardTitle, f.Card, f.Revision)
 		if f.Text != "" {
 			for _, line := range strings.Split(f.Text, "\n") {
@@ -321,7 +503,12 @@ func exportReview(s store, dest string, out io.Writer) error {
 			return err
 		}
 	}
+	readiness := s.reviewReadiness(r)
+	r.Readiness = &readiness
 	r.Feedback = []Feedback{}
+	r.LineLookups = nil
+	r.FileViews = nil
+	r.FilePartViews = nil
 	r.Declared = nil
 	r.AuthorBaseline = false
 	r.Independent = []Finding{}

@@ -4,12 +4,30 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "visualStates": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/VisualState" }
+    },
+    "visualChanges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "path"],
+        "properties": { "id": { "type": "string" }, "path": { "type": "string" } }
+      }
+    },
+    "captureWaiver": { "$ref": "#/$defs/CaptureWaiver" },
+    "readiness": { "$ref": "#/$defs/CaptureReadiness" },
     "schemaVersion": {
       "type": "integer",
       "const": 1
     },
     "branch": {
       "type": "string"
+    },
+    "working": {
+      "type": "boolean"
     },
     "commits": {
       "$ref": "#/$defs/Commits"
@@ -19,6 +37,23 @@
     },
     "reviewedRound": {
       "type": "integer"
+    },
+    "fileViews": {
+      "type": "object",
+      "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+    },
+    "filePartViews": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["fingerprint"],
+        "properties": {
+          "fingerprint": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "metadata": { "type": "boolean" },
+          "ranges": { "type": "array", "items": { "$ref": "#/$defs/LineRange" } }
+        }
+      }
     },
     "ticket": {
       "$ref": "#/$defs/Ticket"
@@ -36,6 +71,15 @@
     },
     "headline": {
       "type": "string"
+    },
+    "overview": {
+      "$ref": "#/$defs/ReviewOverview"
+    },
+    "groups": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReviewGroup"
+      }
     },
     "journeys": {
       "type": "array",
@@ -72,6 +116,10 @@
       "items": {
         "$ref": "#/$defs/Feedback"
       }
+    },
+    "lineLookups": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/LineLookup" }
     },
     "independent": {
       "type": "array",
@@ -154,6 +202,106 @@
     "allCapture"
   ],
   "$defs": {
+    "VisualState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title"],
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string", "minLength": 1 },
+        "cards": { "type": "array", "items": { "type": "string" } },
+        "hunks": { "type": "array", "items": { "type": "string" } },
+        "shot": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*#[1-9][0-9]*$" }
+      }
+    },
+    "CaptureWaiver": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "reason", "created"],
+      "properties": {
+        "scope": { "type": "string" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "created": { "type": "string" }
+      }
+    },
+    "CaptureReadiness": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "missing"],
+      "properties": {
+        "status": { "enum": ["ready", "draft", "waived"] },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "title", "reason"],
+            "properties": {
+              "id": { "type": "string" },
+              "title": { "type": "string" },
+              "path": { "type": "string" },
+              "card": { "type": "string" },
+              "scenario": { "type": "string" },
+              "reason": { "type": "string" }
+            }
+          }
+        },
+        "nextAction": { "enum": ["set-up", "prepare", "approve", "capture", "retry"] },
+        "scope": { "type": "string" },
+        "waiver": { "$ref": "#/$defs/CaptureWaiver" }
+      }
+    },
+    "ReviewOverview": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "verified": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "gaps": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "ReviewGroup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "cards"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,95}$" },
+        "title": { "type": "string", "minLength": 1 },
+        "description": { "type": "string" },
+        "cards": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string" }
+        },
+        "table": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["columns", "rows"],
+          "properties": {
+            "title": { "type": "string" },
+            "columns": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "rows": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "array",
+                "minItems": 1,
+                "items": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    },
     "CapturedText": {
       "type": "object",
       "additionalProperties": false,
@@ -184,6 +332,7 @@
         "kind": {
           "type": "string",
           "enum": [
+            "finding",
             "behavior",
             "decision",
             "state",
@@ -212,6 +361,18 @@
         },
         "after": {
           "type": "string"
+        },
+        "scenario": {
+          "type": "string",
+          "minLength": 1
+        },
+        "expected": {
+          "type": "string",
+          "minLength": 1
+        },
+        "failure": {
+          "type": "string",
+          "minLength": 1
         },
         "status": {
           "type": "string",
@@ -322,7 +483,18 @@
         "kind",
         "title",
         "status"
-      ]
+      ],
+      "if": {
+        "properties": {
+          "kind": { "const": "finding" }
+        }
+      },
+      "then": {
+        "required": ["scenario", "expected", "failure", "hunks"],
+        "properties": {
+          "hunks": { "minItems": 1 }
+        }
+      }
     },
     "Claim": {
       "type": "object",
@@ -541,7 +713,9 @@
           "enum": [
             "approve",
             "question",
-            "suggest"
+            "suggest",
+            "request-fix",
+            "accept-risk"
           ]
         },
         "text": {
@@ -571,6 +745,37 @@
         "action",
         "created"
       ]
+    },
+    "LineLookup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "card", "revision", "path", "fingerprint", "commits"],
+      "properties": {
+        "id": { "type": "string" },
+        "card": { "type": "string" },
+        "revision": { "type": "integer" },
+        "path": { "type": "string" },
+        "fingerprint": { "type": "string" },
+        "commits": { "$ref": "#/$defs/Commits" },
+        "result": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "reason": { "type": "string" },
+            "ranges": { "type": "array", "items": { "$ref": "#/$defs/LineRange" } }
+          }
+        }
+      }
+    },
+    "LineRange": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["side", "start", "end"],
+      "properties": {
+        "side": { "enum": ["before", "after"] },
+        "start": { "type": "integer", "minimum": 1 },
+        "end": { "type": "integer", "minimum": 1 }
+      }
     },
     "Finding": {
       "type": "object",

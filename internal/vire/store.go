@@ -37,6 +37,7 @@ type Config struct {
 	Version   int                 `json:"version"`
 	Base      string              `json:"base,omitempty"`
 	Visible   []string            `json:"visiblePaths"`
+	Visual    []string            `json:"visualPaths,omitzero"`
 	Image     string              `json:"captureImage,omitempty"`
 	Checkout  Command             `json:"checkout,omitempty,omitzero"`
 	Start     Command             `json:"start,omitempty,omitzero"`
@@ -169,8 +170,12 @@ func (s store) update(edit func(*Review) error) (Review, error) {
 	if err != nil {
 		return r, err
 	}
+	previous := r
 	if err := edit(&r); err != nil {
 		return r, err
+	}
+	if previous.Commits.MergeBase != r.Commits.MergeBase || previous.Commits.Head != r.Commits.Head {
+		carryFileViews(s, previous, &r)
 	}
 	sort.SliceStable(r.Cards, func(i, j int) bool { return r.Cards[i].Priority < r.Cards[j].Priority })
 	r.Cards = nonNil(r.Cards)
@@ -184,7 +189,15 @@ func (s store) update(edit func(*Review) error) (Review, error) {
 	r.Dismissals = nonNil(r.Dismissals)
 	r.TodoHunks = nonNil(r.TodoHunks)
 	r.CaptureDirty = nonNil(r.CaptureDirty)
-	return r, writeJSON(filepath.Join(s.dir, "review.json"), r)
+	data, err := jsonDocument(r)
+	if err != nil {
+		return Review{}, err
+	}
+	path := filepath.Join(s.dir, "review.json")
+	if previous, err := os.ReadFile(path); err == nil && bytes.Equal(previous, data) {
+		return r, nil
+	}
+	return r, writeAtomic(path, data)
 }
 
 func nonNil[T any](items []T) []T {
@@ -207,11 +220,19 @@ func decode(input io.Reader, out any) error {
 }
 
 func writeJSON(path string, value any) error {
-	data, err := json.MarshalIndent(value, "", "  ")
+	data, err := jsonDocument(value)
 	if err != nil {
 		return err
 	}
-	return writeAtomic(path, append(data, '\n'))
+	return writeAtomic(path, data)
+}
+
+func jsonDocument(value any) ([]byte, error) {
+	data, err := json.MarshalIndent(value, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
 func writeAtomic(path string, data []byte) error {
@@ -313,6 +334,7 @@ func syncReview(r *Review, c Commits, hunks []Hunk, flows, before []Flow, rewrit
 	first := r.Round == 0
 	previous := r.Commits
 	r.Commits = c
+	r.Overview = nil
 	r.Round++
 	lookup := lookupHunks(hunks)
 	r.TodoHunks = nil

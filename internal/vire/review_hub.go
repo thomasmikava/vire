@@ -26,18 +26,30 @@ const reviewHost = "127.0.0.1:41851"
 type reviewHub struct{ dir string }
 
 type reviewRegistration struct {
-	Root   string `json:"root"`
-	Branch string `json:"branch"`
+	Root     string `json:"root"`
+	Checkout string `json:"checkout,omitempty"`
+	Branch   string `json:"branch"`
+	Draft    bool   `json:"draft,omitempty"`
 }
 
 type reviewLink struct {
-	Branch string `json:"branch"`
-	Path   string `json:"path"`
+	Branch    string    `json:"branch"`
+	Path      string    `json:"path"`
+	SavedAt   time.Time `json:"savedAt"`
+	Reviewing bool      `json:"reviewing,omitempty"`
 }
 
 type repositoryReviews struct {
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	Reviews   []reviewLink      `json:"reviews"`
+	Worktrees []worktreeReviews `json:"worktrees"`
+}
+
+type worktreeReviews struct {
 	ID      string       `json:"id"`
 	Name    string       `json:"name"`
+	Primary bool         `json:"primary"`
 	Reviews []reviewLink `json:"reviews"`
 }
 
@@ -50,7 +62,11 @@ func localReviewHub() (reviewHub, error) {
 }
 
 func reviewRouteID(s store) string {
-	return digest([]byte(filepath.Clean(s.repo.root) + "\x00" + s.branch))
+	route := filepath.Clean(s.repo.root) + "\x00" + s.branch
+	if s.draftPath() {
+		route += "\x00working"
+	}
+	return digest([]byte(route))
 }
 
 func (h reviewHub) registration(id string) string {
@@ -62,7 +78,16 @@ func (h reviewHub) register(s store) (string, error) {
 		return "", fmt.Errorf("open review: %w", err)
 	}
 	id := reviewRouteID(s)
-	err := writeJSON(h.registration(id), reviewRegistration{Root: s.repo.root, Branch: s.branch})
+	existing, _ := h.registeredReview(id)
+	checkout := s.repo.checkout
+	if existing.repo.checkout != "" {
+		checkout = existing.repo.checkout
+	} else if bound, ok := s.repo.reviewCheckout(s.branch, ""); ok {
+		checkout = bound.checkout
+	}
+	err := writeJSON(h.registration(id), reviewRegistration{
+		Root: s.repo.root, Checkout: checkout, Branch: s.branch, Draft: s.draftPath(),
+	})
 	return id, err
 }
 
@@ -82,20 +107,29 @@ func (h reviewHub) cleanReview(ctx context.Context, s store) error {
 }
 
 func (h reviewHub) cleanReviews(ctx context.Context, reviews []store) error {
+	targets := make(map[string]store)
 	for _, s := range reviews {
+		targets[s.dir] = s
+	}
+	dirs := make([]string, 0, len(targets))
+	for dir := range targets {
+		dirs = append(dirs, dir)
+	}
+	slices.Sort(dirs)
+	for _, dir := range dirs {
+		s := targets[dir]
 		if err := os.MkdirAll(filepath.Dir(s.dir), 0700); err != nil {
 			return err
 		}
-		draft := s
-		draft.dir += ".draft"
-		for _, lock := range []*flock.Flock{s.lockFile("capture"), s.lockFile("page"), s.lockFile("write"), draft.lockFile("write")} {
+		for _, lock := range []*flock.Flock{s.lockFile("capture"), s.lockFile("page"), s.lockFile("write"), s.lockFile("capture-plan")} {
 			defer lock.Close()
 			if _, err := lock.TryLockContext(ctx, 30*time.Millisecond); err != nil {
 				return err
 			}
 		}
 	}
-	for _, s := range reviews {
+	for _, dir := range dirs {
+		s := targets[dir]
 		if err := stopLegacyReview(s); err != nil {
 			return err
 		}
@@ -103,11 +137,10 @@ func (h reviewHub) cleanReviews(ctx context.Context, reviews []store) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	for _, s := range reviews {
-		for _, dir := range []string{s.dir + ".draft", s.dir} {
-			if err := os.RemoveAll(dir); err != nil {
-				return err
-			}
+	for _, dir := range dirs {
+		s := targets[dir]
+		if err := os.RemoveAll(dir); err != nil {
+			return err
 		}
 		if err := h.unregister(s); err != nil {
 			return err
@@ -126,10 +159,14 @@ func (h reviewHub) registeredReview(id string) (store, error) {
 	}
 	defer file.Close()
 	var entry reviewRegistration
-	if err := decode(file, &entry); err != nil || !filepath.IsAbs(entry.Root) || entry.Branch == "" {
+	if err := decode(file, &entry); err != nil || !filepath.IsAbs(entry.Root) || entry.Branch == "" ||
+		(entry.Checkout != "" && !filepath.IsAbs(entry.Checkout)) {
 		return store{}, errors.New("invalid review registration")
 	}
-	s := newStore(repository{root: entry.Root}, entry.Branch)
+	s := newStore(repository{root: entry.Root, checkout: entry.Checkout}, entry.Branch)
+	if entry.Draft {
+		s = s.draftStore()
+	}
 	if id != reviewRouteID(s) {
 		return store{}, errors.New("review registration does not match the ID")
 	}
@@ -172,14 +209,35 @@ func (h reviewHub) catalog(prefix string) ([]repositoryReviews, error) {
 	if err != nil {
 		return nil, err
 	}
-	byRoot := make(map[string][]reviewLink)
-	for _, repo := range settings {
-		byRoot[repo.Root] = nil
+	byRoot := make(map[string]map[string][]reviewLink)
+	add := func(location reviewLocation, link *reviewLink) {
+		if byRoot[location.root] == nil {
+			byRoot[location.root] = make(map[string][]reviewLink)
+		}
+		worktrees := byRoot[location.root]
+		if link != nil {
+			worktrees[location.checkout] = append(worktrees[location.checkout], *link)
+		} else if _, ok := worktrees[location.checkout]; !ok {
+			worktrees[location.checkout] = nil
+		}
 	}
+	locations := make(reviewLocations)
+	for _, repo := range settings {
+		s := store{repo: repository{root: repo.Root, checkout: repo.Root}}
+		add(locations.forStore(s), nil)
+	}
+	now := time.Now()
 	for _, s := range reviews {
 		if stat, err := os.Stat(filepath.Join(s.dir, "review.json")); err == nil && stat.Mode().IsRegular() {
 			id := reviewRouteID(s)
-			byRoot[s.repo.root] = append(byRoot[s.repo.root], reviewLink{Branch: s.branch, Path: prefix + reviewPath(id)})
+			label := s.branch
+			if s.draftPath() {
+				label += " · Working tree"
+			}
+			add(locations.forStore(s), &reviewLink{
+				Branch: label, Path: prefix + reviewPath(id), SavedAt: stat.ModTime().UTC(),
+				Reviewing: h.isReviewing(s, now),
+			})
 		}
 	}
 	roots := make([]string, 0, len(byRoot))
@@ -196,15 +254,53 @@ func (h reviewHub) catalog(prefix string) ([]repositoryReviews, error) {
 	})
 	groups := make([]repositoryReviews, 0, len(roots))
 	for _, root := range roots {
-		reviews := byRoot[root]
-		slices.SortFunc(reviews, func(a, b reviewLink) int { return strings.Compare(a.Branch, b.Branch) })
 		name := filepath.Base(root)
 		if nameCount[name] > 1 {
 			name = filepath.ToSlash(filepath.Join(filepath.Base(filepath.Dir(root)), name))
 		}
-		groups = append(groups, repositoryReviews{ID: repositoryID(root), Name: name, Reviews: nonNil(reviews)})
+		group := repositoryReviews{ID: repositoryID(root), Name: name, Reviews: []reviewLink{}}
+		paths := make([]string, 0, len(byRoot[root]))
+		checkoutNames := make(map[string]int)
+		for checkout := range byRoot[root] {
+			paths = append(paths, checkout)
+			checkoutNames[filepath.Base(checkout)]++
+		}
+		slices.Sort(paths)
+		if index := slices.Index(paths, root); index > 0 {
+			copy(paths[1:index+1], paths[:index])
+			paths[0] = root
+		}
+		for _, checkout := range paths {
+			reviews := byRoot[root][checkout]
+			slices.SortFunc(reviews, func(a, b reviewLink) int { return strings.Compare(a.Branch, b.Branch) })
+			label := filepath.Base(checkout)
+			if checkoutNames[label] > 1 {
+				label = filepath.ToSlash(filepath.Join(filepath.Base(filepath.Dir(checkout)), label))
+			}
+			location := reviewLocation{root: root, checkout: checkout}
+			group.Worktrees = append(group.Worktrees, worktreeReviews{
+				ID: location.id(), Name: label, Primary: checkout == root, Reviews: nonNil(reviews),
+			})
+			group.Reviews = append(group.Reviews, reviews...)
+		}
+		groups = append(groups, group)
 	}
 	return groups, nil
+}
+
+func (s store) reviewActivityPath() string { return filepath.Join(s.dir, "review.in-progress") }
+
+func (h reviewHub) isReviewing(s store, now time.Time) bool {
+	if marker, err := os.Stat(s.reviewActivityPath()); err == nil && marker.Mode().IsRegular() &&
+		now.Before(marker.ModTime().Add(reviewerPreparationTimeout)) {
+		return true
+	}
+	connection, err := h.readConnection(s)
+	if err != nil || connection.Reviewer == nil {
+		return false
+	}
+	phase := connection.Reviewer.Phase
+	return phase == "queued" || phase == "preparing"
 }
 
 func reviewPath(id string) string { return "review/" + id + "/" }
@@ -217,7 +313,7 @@ func hexID(value string, length int) bool {
 	return err == nil
 }
 
-func openReview(ctx context.Context, s store, noOpen bool, out io.Writer) error {
+func openReview(ctx context.Context, s store, noOpen bool, activity string, out io.Writer) error {
 	lock, err := s.lock("page")
 	if err != nil {
 		return err
@@ -237,6 +333,16 @@ func openReview(ctx context.Context, s store, noOpen bool, out io.Writer) error 
 	}
 	if err := stopLegacyReview(s); err != nil {
 		return err
+	}
+	switch activity {
+	case "reviewing":
+		if err := writeAtomic(s.reviewActivityPath(), []byte("reviewing\n")); err != nil {
+			return err
+		}
+	case "saved":
+		if err := os.Remove(s.reviewActivityPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	return openReviewURL(base+reviewPath(id), noOpen, out)
 }
@@ -499,6 +605,10 @@ func (h reviewHub) handler(host, key string, stop func()) http.Handler {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
 		if resource, ok := strings.CutPrefix(path, "repository/"); ok {
 			h.serveRepository(w, r, resource, origin)
+			return
+		}
+		if resource, ok := strings.CutPrefix(path, "worktree/"); ok {
+			h.serveWorktree(w, r, resource, origin)
 			return
 		}
 		if review, ok := strings.CutPrefix(path, "review/"); ok {

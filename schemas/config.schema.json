@@ -17,6 +17,14 @@
         "type": "string"
       }
     },
+    "visualPaths": {
+      "description": "Path globs for changed screens and visual assets requiring paired screenshots. If omitted, Vire recognizes common visual files within visiblePaths. An empty list turns off path inference.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
     "captureImage": {
       "type": "string"
     },

@@ -2,6 +2,7 @@
   "version": 1,
   "base": "main",
   "visiblePaths": ["views/**", "app.mjs", "public/**"],
+  "visualPaths": ["views/**", "public/**"],
   "start": {"args":["node","app.mjs"]},
   "ready": "/health",
   "prepare": [{"args":["node","seed.mjs"]}],

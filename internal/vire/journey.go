@@ -9,6 +9,45 @@ import (
 
 var effectKinds = []string{"api", "data", "message", "other"}
 
+// Report known changed screens that a reviewer cannot reach from a saved flow.
+func unmappedVisualStates(r Review) []VisualState {
+	cards, shots := map[string]bool{}, map[string]bool{}
+	if len(r.Journeys) > 0 {
+		for _, journey := range r.Journeys {
+			for _, step := range journey.Steps {
+				for _, id := range step.Cards {
+					cards[id] = true
+				}
+				for _, shot := range step.Shots {
+					shots[shot] = true
+				}
+			}
+			for _, effect := range journey.Effects {
+				cards[effect.Card] = true
+			}
+		}
+	} else {
+		surfaces := map[string]bool{}
+		for _, flow := range r.Flows {
+			for _, node := range flow.Nodes {
+				surfaces[node.ID] = true
+			}
+		}
+		for _, card := range r.Cards {
+			if surfaces[card.Surface] && activeCaptureCard(card) {
+				cards[card.ID] = true
+			}
+		}
+	}
+	var missing []VisualState
+	for _, state := range r.VisualStates {
+		if !shots[state.Shot] && !slices.ContainsFunc(state.Cards, func(id string) bool { return cards[id] }) {
+			missing = append(missing, state)
+		}
+	}
+	return missing
+}
+
 // validateJourneys checks the flows an agent records for the Summary screen.
 // The UI lays the main moves out in one row, so they must form a single chain.
 func validateJourneys(journeys []Journey, r *Review) error {
