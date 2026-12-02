@@ -501,7 +501,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		}
 		return hub.queueReviewer(ctx, s, reviewerHost, res.Commits, o.noOpen, false, out)
 	case "capture":
-		return captureCommand(ctx, s, res, c, l, configHash, sub, o.wait, o.captureSetup, in, out)
+		hub, _ := localReviewHub()
+		return hub.captureCommand(ctx, s, res, c, l, configHash, sub, o.wait, o.captureSetup, in, out)
 	}
 	return nil
 }

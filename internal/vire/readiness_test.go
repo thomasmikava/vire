@@ -83,7 +83,7 @@ func TestCaptureReadinessRequiresExactRealPairsAndKeepsUnchangedEvidence(t *test
 		len(result.Missing) != 1 || result.Missing[0].Scenario != "checkout" {
 		t.Fatalf("uncaptured scenario should ask to approve the plan: %+v", result)
 	}
-	if err := approvePlan(st, plan.ID); err != nil {
+	if err := (reviewHub{}).approvePlan(st, plan.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	if result := captureReadiness(st, review, c, configHash); result.NextAction != "capture" {

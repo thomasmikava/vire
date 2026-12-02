@@ -65,7 +65,7 @@ func TestApprovedReviewCaptureSetupCannotBeReplacedInPlace(t *testing.T) {
 	if state := captureReadiness(s, r, project, projectHash); state.NextAction != "approve" {
 		t.Fatalf("setup is ready for approval even without project config: %+v", state)
 	}
-	if err := approvePlan(s, plan.ID); err != nil {
+	if err := (reviewHub{}).approvePlan(s, plan.ID, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := checkCapturePlan(s, r, plan); err != nil {

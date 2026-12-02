@@ -82,9 +82,10 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 				http.Error(w, err.Error(), http.StatusConflict)
 				return
 			}
-		case "file-view", "folder-view":
+		case "file-view", "folder-view", "item-source-view":
 			var err error
-			if path == "file-view" {
+			switch path {
+			case "file-view":
 				var request fileViewRequest
 				if err := decode(r.Body, &request); err != nil || request.Path == "" ||
 					!hexID(request.Fingerprint, 64) || request.Viewed == nil {
@@ -92,7 +93,7 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 					return
 				}
 				err = setFileViewed(s, request)
-			} else {
+			case "folder-view":
 				var request folderViewRequest
 				if err := decode(r.Body, &request); err != nil || request.Folder == "" ||
 					request.Base == "" || request.Head == "" || request.Viewed == nil {
@@ -100,9 +101,18 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 					return
 				}
 				err = setFolderViewed(s, request)
+			case "item-source-view":
+				var request itemSourceViewRequest
+				if err := decode(r.Body, &request); err != nil || request.Card == "" || request.Base == "" || request.Head == "" ||
+					(request.Path == "") == (request.Folder == "") || request.Viewed == nil {
+					http.Error(w, "Send the item, its comparison, and one file or folder.", http.StatusBadRequest)
+					return
+				}
+				err = setItemSourceViewed(s, request)
 			}
 			if err != nil {
-				if errors.Is(err, errFileComparisonChanged) || errors.Is(err, errFolderComparisonChanged) || errors.Is(err, errFileViewsNeedSnapshot) {
+				if errors.Is(err, errFileComparisonChanged) || errors.Is(err, errFolderComparisonChanged) ||
+					errors.Is(err, errItemSourceChanged) || errors.Is(err, errFileViewsNeedSnapshot) {
 					http.Error(w, err.Error(), http.StatusConflict)
 				} else if errors.Is(err, errInvalidViewedRanges) {
 					http.Error(w, err.Error(), http.StatusBadRequest)
@@ -216,13 +226,14 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 			}
 		case "approve":
 			var p struct {
-				ID string `json:"id"`
+				ID       string `json:"id"`
+				Remember bool   `json:"remember,omitempty"`
 			}
 			if err := decode(r.Body, &p); err != nil {
 				http.Error(w, err.Error(), 400)
 				return
 			}
-			if err := approvePlan(s, p.ID); err != nil {
+			if err := h.approvePlan(s, p.ID, p.Remember); err != nil {
 				http.Error(w, err.Error(), 409)
 				return
 			}
@@ -272,7 +283,8 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 			http.Error(w, "Review is gone", 404)
 			return
 		}
-		readiness := s.reviewReadiness(review)
+		c, _, configHash, _ := configs(s.repo)
+		readiness := h.captureReadiness(s, review, c, configHash)
 		review.Readiness = &readiness
 		data, err := json.Marshal(review)
 		if err != nil {
@@ -291,11 +303,7 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
 		p, _ := readPlan(s)
-		if p.ID != "" {
-			p.Approved = approved(s, p.ID)
-		}
-		p.Setup = nil
-		_ = encode(w, p)
+		_ = encode(w, h.capturePlanView(s, p))
 	case "changes":
 		serveSourceDiff(w, r, s)
 	case "", "app.js", "style.css", "code-review.js", reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense:

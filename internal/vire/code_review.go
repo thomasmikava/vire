@@ -235,6 +235,22 @@ func serveSourceDiff(w http.ResponseWriter, r *http.Request, s store) {
 		http.Error(w, "The review has no Git comparison", http.StatusNotFound)
 		return
 	}
+	if query.Has("card") && !query.Has("file") {
+		revision, err := strconv.Atoi(query.Get("revision"))
+		card := sourceReviewCard(review, query.Get("card"), revision)
+		if err != nil || card == nil {
+			http.Error(w, errItemSourceChanged.Error(), http.StatusConflict)
+			return
+		}
+		ranges, err := itemSourceRanges(repo, refs, *card)
+		if err != nil {
+			http.Error(w, "The linked changes are unavailable.", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = encode(w, ranges)
+		return
+	}
 	working := len(refs) == 1
 	paths, err := repo.diffPaths(refs)
 	if err != nil {

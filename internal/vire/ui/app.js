@@ -72,7 +72,7 @@ const S = {
   code: null, codeFile: null,
   compose: null, draft: "", marking: false, box: null, step: null, journey: null, full: false, sending: false, reopen: new Set()
 };
-let review, etag, planState, activeToast;
+let review, etag, planState, activeToast, captureCompletedItem;
 let agentState = { listening: false };
 
 function reviewRootURL() {
@@ -253,6 +253,9 @@ async function readLiveReview() {
   const [plan, agent] = await Promise.all([fetch(reviewResource("plan")), fetch(reviewResource("agent"))]);
   if (plan.ok) {
     const next = await plan.json();
+    if (next.phase === "complete" && next.id && next.id === planState?.id && planState.phase !== "complete") {
+      captureCompletedItem = S.view;
+    }
     if (JSON.stringify(next) !== JSON.stringify(planState)) { planState = next; changed = true; }
   }
   if (agent.ok) {
@@ -294,8 +297,8 @@ function framesFor(item) {
   const frames = [];
   for (const e of item.sweep ? [item.sweep] : evidenceFor(item)) {
     if (e.text) frames.push({ kind: "text", key: e.id, e, title: e.title, label: e.text.label, before: e.text.before, after: e.text.after });
-    arr(e.shots).forEach((shot, i) => frames.push({ kind: "shot", key: e.id + "#" + (i + 1), e, n: i + 1,
-      title: shot.title || e.title, before: shot.before, after: shot.after, diff: shot.highlight, px: shot.changedPixels }));
+    arr(e.shots).forEach((shot, i) => frames.push({ ...shot, kind: "shot", key: e.id + "#" + (i + 1), e, n: i + 1,
+      title: shot.title || e.title }));
     if (!e.text && !arr(e.shots).length) frames.push({ kind: "missing", key: e.id, e, title: e.title });
   }
   if (!frames.length && !item.sweep && arr(item.scenarios).length)
@@ -872,7 +875,7 @@ function render(historyMethod) {
     $("dock").hidden = true;
     restoreCodePosition(codePosition);
   } else {
-    if (item) fill(content, evidenceButton(true), renderItem(item));
+    if (item) fill(content, renderItem(item));
     else fill(content, S.changes ? renderChangeList() : renderSummary());
     renderDock(item);
   }
@@ -987,11 +990,14 @@ function renderReviewGroup(repo, target) {
   const worktrees = reviewWorktrees(repo).filter(tree => reviewsHome || tree.reviews.length);
   const split = worktrees.length !== 1 || !worktrees[0].primary;
   const heading = el(reviewsHome ? "h2" : "h3", {}, repo.name);
-  const instructions = { label: "AI review instructions", symbol: "edit", run: () => editReviewInstructions(repo, target) };
+  const settings = [
+    { label: "AI review instructions", symbol: "edit", run: () => editReviewInstructions(repo, target) },
+    { label: "Screenshot runs", symbol: "full", run: () => editCaptureMode(repo, target) }
+  ];
   const scopes = worktrees.map(tree => ({ tree, repo, name: split && tree.primary ? "Main checkout" : (split ? tree.name : repo.name), split }));
   const header = reviewsHome ? el("div", { class: "review-group-header" }, heading,
-    split ? reviewActions(`repository-actions-${repo.id}`, `Repository actions for ${repo.name}`, [instructions]) :
-      reviewWorktreeActions(scopes[0], target, instructions)) : heading;
+    split ? reviewActions(`repository-actions-${repo.id}`, `Repository actions for ${repo.name}`, settings) :
+      reviewWorktreeActions(scopes[0], target, settings)) : heading;
   return el("section", { class: "review-group" }, header, scopes.map(scope => {
     const subheading = split && el("div", { class: "review-worktree-header" },
       el(reviewsHome ? "h3" : "h4", {}, scope.name),
@@ -1005,11 +1011,11 @@ function renderReviewGroup(repo, target) {
   }));
 }
 
-function reviewWorktreeActions(scope, target, instructions) {
+function reviewWorktreeActions(scope, target, settings = []) {
   const { tree, repo, name, split } = scope;
   const actions = [
     { label: "Copy absolute path", symbol: "copy", run: () => copyWorktreePath(tree) },
-    instructions,
+    ...settings,
     tree.reviews.length && { label: "Delete all reviews", symbol: "trash", run: () => confirmReviewDeletion(scope, null, target) }
   ].filter(Boolean);
   return reviewActions(`worktree-actions-${tree.id}`,
@@ -1226,6 +1232,65 @@ async function editReviewInstructions(repo, list) {
   }
 }
 
+async function editCaptureMode(repo, list) {
+  const url = repositoryResource(repo, "capture-mode");
+  const trigger = document.activeElement;
+  const dialog = el("dialog", { class: "capture-settings-dialog", "aria-labelledby": "capture-settings-title" });
+  const options = [
+    ["ask", "Ask before running", "Approve each new or changed setup."],
+    ["automatic", "Run automatically", "Use isolated test data in the local sandbox."]
+  ].map(([value, name, description]) => {
+    const input = el("input", { type: "radio", name: "capture-mode", value, "aria-label": name,
+      "aria-describedby": "capture-mode-" + value });
+    const label = el("label", {}, input,
+      el("span", {}, el("strong", {}, name), el("span", { id: "capture-mode-" + value }, description)));
+    return { input, label };
+  });
+  const fields = el("fieldset", { class: "capture-settings-options", disabled: true },
+    el("legend", { class: "visually-hidden" }, "When to ask for permission"), options.map(option => option.label));
+  const error = el("p", { class: "problem-text", role: "alert", hidden: true });
+  const cancel = btn("Cancel", () => dialog.close());
+  const save = btn("Save setting", async () => {
+    const mode = options.find(option => option.input.checked)?.input.value;
+    if (!mode) return;
+    fields.disabled = save.disabled = cancel.disabled = true;
+    error.hidden = true;
+    try {
+      await post(url, { mode });
+      dialog.close();
+      if (mode === "ask" && !repo.reviews.length) await loadReviewList(list);
+      toast(mode === "automatic" ? "Automatic runs enabled. Open a review to see capture status." : "Screenshot setting saved.");
+    } catch (failure) {
+      error.textContent = failure.message || "Vire could not save screenshot settings.";
+      error.hidden = false;
+      fields.disabled = save.disabled = cancel.disabled = false;
+    }
+  }, { class: "btn yellow", disabled: true });
+  fill(dialog, el("header", { class: "dialog-header" }, el("h2", { id: "capture-settings-title" }, "Screenshot runs"),
+    closeDialogButton(dialog)), el("p", {}, "Applies to all branches of ", el("strong", {}, repo.name), " on this computer."),
+    fields, el("p", {}, "Plans with extra access, such as a database copy or an outside service, still need approval."),
+    error, el("div", { class: "review-dialog-actions" }, cancel, save));
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    if (trigger?.isConnected) trigger.focus({ preventScroll: true });
+  }, { once: true });
+  dismissOnBackdrop(dialog);
+  document.body.append(dialog);
+  dialog.showModal();
+  try {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error("Screenshot settings unavailable");
+    const { mode } = await response.json();
+    if (!dialog.open) return;
+    const input = (options.find(option => option.input.value === mode) || options[0]).input;
+    input.checked = true;
+    fields.disabled = save.disabled = false;
+  } catch {
+    error.textContent = "Vire could not load screenshot settings.";
+    error.hidden = false;
+  }
+}
+
 function initReviewSwitcher() {
   const branch = $("branch"), dialog = $("reviews-dialog");
   const trigger = btn([], () => {
@@ -1361,21 +1426,82 @@ function renderRail() {
 }
 
 function capturePlanPending() {
-  return !staticReview && planState?.id && !planState.approved;
+  return !staticReview && planState?.needsRun && !planState.approved && planState.phase !== "running";
 }
 
-function evidenceButton(planOnly = false) {
+const captureSetupLabel = "Review before-and-after setup";
+const capturePrompts = {
+  "set-up": ["Copy setup prompt", "Set up real paired screenshot capture for this Vire review. Work out how to start the real app and seed test data from the project’s scripts and fixtures. Record the missing web scenarios and use vire capture plan --setup for a review-specific setup. Use the repository’s Vire capture setting."],
+  prepare: ["Copy planning prompt", "Prepare the capture plan for the missing before and after screenshots in this Vire review. Tell me when the plan is ready."],
+  capture: ["Copy capture prompt", "Run Vire capture for this review and check that all required states have a before and after screenshot."],
+  retry: ["Copy retry prompt", "Retry Vire capture for this review, diagnose the failure, and verify that both sides were captured."]
+};
+
+function capturePromptButton(key, showError = message => toast(message, { problem: true })) {
+  const prompt = capturePrompts[key];
+  if (!prompt) return null;
+  const [label, task] = prompt;
+  return btn([icon("copy", 15), label], async event => {
+    const target = event.currentTarget;
+    const source = review.working ? " from the saved working-tree snapshot." : ".";
+    const check = "vire check --branch BRANCH" + (review.working ? " --working" : "");
+    const request = task + " Review branch " + JSON.stringify(review.branch) + source +
+      "\n\nIn this repository, run `" + check + "` with the branch above. Read `readiness.missing` from the JSON output even if the check reports a draft.";
+    try {
+      await navigator.clipboard.writeText(request);
+      target.textContent = "Copied";
+      clearTimeout(target.copyTimer);
+      target.copyTimer = setTimeout(() => fill(target, icon("copy", 15), label), 2500);
+    } catch { showError("Couldn’t copy the prompt."); }
+  }, { class: "btn yellow", "data-focus": "capture-prompt:" + key });
+}
+
+function captureStatusNotice(summary = false) {
+  if (staticReview) return null;
+  const { phase, needsRun, approved, screenshots } = planState || {};
+  const next = review.readiness?.nextAction;
+  let title, description, action, tone = "action";
+  if (capturePlanPending()) {
+    title = "Permission needed";
+    description = phase === "waiting" ? "Your agent is waiting. Review the setup to start the run."
+      : "Allow the setup so your agent can collect before-and-after results.";
+    action = btn([captureSetupLabel, icon("right", 14, 2)], event => openReviewEvidence(event.currentTarget, "plan"), {
+      class: "btn yellow", "aria-haspopup": "dialog", "aria-controls": "review-evidence-dialog",
+      "data-focus": "capture-approval"
+    });
+  } else if (phase === "running" || (phase === "waiting" && approved)) {
+    title = phase === "waiting" ? "Starting the run…" : screenshots ? "Taking before-and-after screenshots…" : "Collecting before-and-after results…";
+    description = "You can keep reviewing. This page will update when the run finishes.";
+    tone = "progress";
+  } else if (needsRun) {
+    const failed = phase === "failed";
+    title = failed ? "Capture needs another try" : "Ask your agent to start";
+    description = failed ? "Paste the retry prompt into your project’s AI chat."
+      : "Paste the prompt into your project’s AI chat to start the run.";
+    action = capturePromptButton(failed ? "retry" : "capture");
+    if (failed) tone = "problem";
+  } else if (summary && (next === "set-up" || next === "prepare")) {
+    title = "Screenshots need setup";
+    description = "Paste the prompt into your project’s AI chat to prepare the run.";
+    action = capturePromptButton(next);
+  } else if ((summary || captureCompletedItem === S.view) && phase === "complete" && review.readiness?.status !== "draft") {
+    title = screenshots ? "Screenshots are ready" : "Before-and-after results are ready";
+    tone = "complete";
+  }
+  if (!title) return null;
+  return el("div", { class: "capture-approval-notice", "data-tone": tone },
+    el("div", { class: "capture-approval-copy", role: "status" },
+      el("strong", {}, title), el("span", {}, description)), action);
+}
+
+function evidenceButton() {
   const state = review.readiness?.status;
   const notes = review.overview;
-  let label, tone = "", pane = "evidence";
-  if (!planOnly && state === "draft") {
+  let label, tone = "";
+  if (state === "draft") {
     label = "Draft · screenshots missing";
     tone = " problem";
-  } else if (capturePlanPending()) {
-    label = "Approve capture";
-    tone = " attention";
-    pane = "plan";
-  } else if (!planOnly) {
+  } else {
     if (state === "waived") label = "Screenshots skipped";
     else if (notes?.gaps?.length) {
       label = "Evidence gaps";
@@ -1383,7 +1509,7 @@ function evidenceButton(planOnly = false) {
     } else if (notes?.verified?.length) label = "Evidence";
   }
   if (!label) return null;
-  return btn([label, icon("right", 12, 1.8)], event => openReviewEvidence(event.currentTarget, pane), {
+  return btn([label, icon("right", 12, 1.8)], event => openReviewEvidence(event.currentTarget, "evidence"), {
     class: "btn evidence-button" + tone,
     "aria-haspopup": "dialog", "aria-controls": "review-evidence-dialog", "data-focus": "review-evidence"
   });
@@ -1410,6 +1536,8 @@ function renderReviewEvidence(pane, focus = false) {
   const waived = readiness?.status === "waived";
   const plan = capturePlanPending() ? planState : null;
   if ((pane === "plan" && !plan) || (pane === "skip" && !draft)) pane = "evidence";
+  const remembered = pane === "plan" && dialog.dataset.plan === plan.id && $("capture-remember")?.checked;
+  dialog.dataset.plan = pane === "plan" ? plan.id : "";
   evidencePane = pane;
   evidenceSnapshot = JSON.stringify([readiness, review.overview, planState]);
 
@@ -1423,21 +1551,29 @@ function renderReviewEvidence(pane, focus = false) {
   const back = () => renderReviewEvidence("evidence", true);
   const actions = (...buttons) => el("div", { class: "evidence-actions" }, buttons);
   if (pane === "plan") {
-    title = "Capture plan";
+    title = "Before-and-after setup";
+    const remember = plan.canRemember && el("input", { type: "checkbox", id: "capture-remember", checked: remembered });
+    const approval = button("Allow Vire to run", async event => {
+      const approve = event.currentTarget;
+      approve.disabled = true;
+      try {
+        await post("approve", { id: plan.id, ...(remember?.checked && { remember: true }) });
+        dialog.close();
+        await refresh();
+        toast(remember?.checked ? "Automatic runs enabled for this repository." : "Permission saved. Vire can now run both versions.");
+      } catch (error) { showError(error.message); }
+      finally { approve.disabled = false; }
+    }, true);
+    const reasons = arr(plan.askReasons);
     body = [
-      el("p", {}, "Vire will run both versions with these settings."),
-      el("dl", { class: "facts" }, Object.entries(plan.details || {}).flatMap(([key, value]) => [el("dt", {}, key), el("dd", {}, String(value))])),
-      actions(draft && button("Back", back), button("Approve this plan", async event => {
-        const approve = event.currentTarget;
-        approve.disabled = true;
-        try {
-          await post("approve", { id: plan.id });
-          dialog.close();
-          await refresh();
-          toast("Capture approved");
-        } catch (error) { showError(error.message); }
-        finally { approve.disabled = false; }
-      }, true))
+      el("p", {}, "Vire will run both versions of the project on your computer to collect screenshots or other results for this review. Check the commands, test data, and outside services below."),
+      reasons.length && el("div", { class: "capture-ask-reasons" },
+        el("p", {}, "This run needs its own approval."), el("ul", {}, reasons.map(reason => el("li", {}, reason)))),
+      el("div", { class: "capture-approval-panel" },
+        remember && el("label", { class: "capture-remember" }, remember,
+          el("span", {}, el("strong", {}, "Remember for this repository"), el("span", {}, "Run with isolated test data in the local sandbox."))),
+        actions(draft && button("Back", back), approval), message),
+      el("dl", { class: "facts" }, Object.entries(plan.details || {}).flatMap(([key, value]) => [el("dt", {}, key), el("dd", {}, String(value))]))
     ];
   } else if (pane === "skip") {
     title = "Skip screenshots";
@@ -1467,27 +1603,11 @@ function renderReviewEvidence(pane, focus = false) {
     const noteList = (label, items) => items?.length && el("section", { class: "evidence-notes" },
       el("h3", {}, label), el("ul", {}, items.map(text => el("li", {}, text))));
     const verification = [noteList("Checked", notes?.verified), noteList("Evidence gaps", notes?.gaps)].filter(Boolean);
-    const prompts = {
-      "set-up": ["Copy setup prompt", "Set up real paired screenshot capture for this Vire review. Work out how to start the real app and seed test data from the project’s scripts and fixtures. Record the missing web scenarios and use vire capture plan --setup for a review-specific setup. Ask me to approve the plan."],
-      prepare: ["Copy planning prompt", "Prepare the capture plan for the missing before and after screenshots in this Vire review. Tell me when the plan is ready to approve."],
-      capture: ["Copy capture prompt", "Run the approved Vire capture for this review and check that all required states have a before and after screenshot."],
-      retry: ["Copy retry prompt", "Retry the approved Vire capture for this review. Diagnose the missing screenshots and verify that both sides were captured."]
-    };
-    const prompt = prompts[readiness?.nextAction];
-    const copy = draft && !staticReview && prompt && button(prompt[0], async event => {
-      const target = event.currentTarget;
-      const source = review.working ? " from the saved working-tree snapshot." : ".";
-      const check = "vire check --branch BRANCH" + (review.working ? " --working" : "");
-      const request = prompt[1] + " Review branch " + JSON.stringify(review.branch) + source +
-        "\n\nIn this repository, run `" + check + "` with the branch above. Read `readiness.missing` from the JSON output even if the check reports a draft.";
-      try {
-        await navigator.clipboard.writeText(request);
-        target.textContent = "Copied";
-        clearTimeout(target.copyTimer);
-        target.copyTimer = setTimeout(() => { target.textContent = prompt[0]; }, 2500);
-      } catch { showError("Couldn’t copy the prompt."); }
-    }, true);
+    const active = planState?.phase === "running" || (planState?.phase === "waiting" && planState.approved);
+    const next = planState?.phase === "failed" && planState.needsRun && planState.approved ? "retry" : readiness?.nextAction;
+    const copy = draft && !staticReview && !active && capturePromptButton(next, showError);
     body = [
+      active && captureStatusNotice(),
       waived && readiness.waiver?.reason && el("p", { class: "evidence-waiver-reason" }, readiness.waiver.reason),
       issues.length && el("ul", { class: "capture-issues" }, issues.map(issue =>
         el("li", {}, issue.title, issue.scenario && issue.reason && el("span", { class: "capture-issue-reason" }, issue.reason)))),
@@ -1495,11 +1615,11 @@ function renderReviewEvidence(pane, focus = false) {
         el("summary", {}, "Verification notes"), verification) : verification,
       (plan || draft && !staticReview) && actions(
         draft && !staticReview && button("Skip screenshots", () => renderReviewEvidence("skip", true)),
-        plan && button("Review capture plan", () => renderReviewEvidence("plan", true), !copy), copy)
+        plan && button(captureSetupLabel, () => renderReviewEvidence("plan", true), !copy), copy)
     ];
   }
   const heading = el("h2", { id: "review-evidence-title", tabindex: "-1", class: pane === "evidence" && draft ? "problem-text" : null }, title);
-  fill(dialog, el("header", { class: "dialog-header" }, heading, closeDialogButton(dialog)), body, pane !== "skip" && message);
+  fill(dialog, el("header", { class: "dialog-header" }, heading, closeDialogButton(dialog)), body, pane === "evidence" && message);
   if (focus) (pane === "skip" ? $("capture-waiver-reason") : heading).focus({ preventScroll: true });
 }
 
@@ -1616,6 +1736,7 @@ function renderSummary() {
     review.summary ? el("p", { class: "lead summary-description" }, el("span", {}, review.summary))
       : el("p", { class: "lead" }, "The agent is still recording what this branch changes. This page updates on its own."));
   return el("div", { class: grouped ? "stack quick-review" : "stack" }, intro,
+    captureStatusNotice(true),
     list.length && renderFlows(list),
     !staticReview && preparing && el("p", { class: "note", role: "status" }, icon("clock", 16), "Review in progress"),
     !staticReview && (pending || agentState.reviewer === "failed") && agentConnectionPrompt({ pending }));
@@ -2029,8 +2150,9 @@ function renderInspector(j, lay, stepId) {
 
 function screenshotPreviews(frame, stepId, isNew) {
   const focusKey = "step-preview:" + stepId + ":";
-  const preview = (side, label) => screenshotButton(frame, side, focusKey + side,
-    "thumb" + (side === "after" ? " after" : ""),
+  const preview = (side, label) => screenshotButton(frame, side, {
+    class: "thumb" + (side === "after" ? " after" : ""), "aria-label": "Open " + side + " screenshot", "data-focus": focusKey + side
+  },
     el("span", {}, label),
     el("span", { class: "thumb-image" }, el("img", { src: reviewResource(frame[side]), alt: "", loading: "lazy" }), screenshotExpandIcon()));
   return el("div", { class: "insp-preview" }, el("div", { class: "thumbs" },
@@ -2275,6 +2397,7 @@ function renderItem(item) {
   const parts = [head, card && !staticReview && renderConversation(card)];
   if (frames.length) parts.push(renderStage(item, frames));
   else S.frame.delete(item.id);
+  parts.push(captureStatusNotice());
   if (card) {
     parts.push(el("div", { class: "details" },
       el("button", { type: "button", class: "disclose", "aria-expanded": String(S.details), "aria-controls": "item-details", "data-focus": "details",
@@ -2308,14 +2431,14 @@ function renderStage(item, frames) {
   const isShot = f.kind === "shot" && Boolean(f.before || f.after);
   const isText = f.kind === "text";
   const fullText = S.fullText.has(f.key);
-  const can = { pair: true, swipe: isShot && Boolean(f.before && f.after), diff: isShot && Boolean(f.diff) };
+  const can = { pair: true, swipe: isShot && Boolean(f.before && f.after), diff: isShot && Boolean(f.highlight) };
   const mode = S.marking ? "pair" : can[S.mode] ? S.mode : "pair";
   const title = frames.length > 1 ? el("label", { class: "frame-picker" }, "Evidence",
     el("select", { "data-focus": "frame-picker", onchange: event => setFrame(event.currentTarget.selectedIndex) },
       frames.map((frame, i) => el("option", { selected: i === index }, (i + 1) + ". " + frame.title)))) : f.title;
   const head = el("div", { class: "stage-head" },
     el("div", { class: "frame-title" }, title,
-      f.kind === "shot" && f.px === 0 && el("span", { class: "muted" }, "No change"),
+      f.kind === "shot" && f.changedPixels === 0 && el("span", { class: "muted" }, "No change"),
       isText && f.label && el("span", { class: "muted" }, f.label)),
     el("div", { class: "grow" }),
     isText && el("div", { class: "tabs", role: "group", "aria-label": "Text comparison" },
@@ -2328,15 +2451,15 @@ function renderStage(item, frames) {
       [["pair", "Side by side"], ["swipe", "Swipe"], ["diff", "Pixel diff"]].map(([key, label]) => el("button", { type: "button", class: "seg",
         "aria-pressed": String(mode === key), disabled: !can[key], "data-focus": "mode:" + key,
         onclick: () => { S.mode = key; S.marking = false; render(); } }, label))),
-    isShot && !S.marking && btn([icon("full", 15), "Enlarge"], event => showScreenshots(f, event.currentTarget),
+    isShot && !S.marking && btn([icon("full", 15), "Enlarge"], event => showScreenshots(f, event.currentTarget, mode),
       { class: "btn", "aria-haspopup": "dialog", "data-focus": "stage-preview:" + f.key }));
   let body;
   if (isText) body = fullText ? fullTextEvidence(f) : textEvidenceDiff(f);
   else if (!isShot) body = el("div", { class: "shot missing problem-text" }, f.e?.problem || "Vire has not captured this yet.");
-  else if (mode === "swipe") body = swipeView(f);
-  else if (mode === "diff") body = el("div", { class: "solo" },
-    el("div", { class: "shot" }, shotImg(f.diff, "After, with changed pixels in pink: " + f.title)),
-    el("p", { class: "px" }, el("i", { "aria-hidden": "true" }), f.px ? f.px.toLocaleString("en-US") + " pixels changed" : "No pixels changed"));
+  else if (mode === "swipe") body = swipeView(f, S.swipe, {
+    onInput: value => { S.swipe = value; }, onChange: () => writeReviewLocation()
+  });
+  else if (mode === "diff") body = pixelDiffView(f, { expandable: true });
   else body = pairView(f);
   const notes = [
     f.e?.problem && (isShot || isText) && el("p", { class: "stage-note warn" }, f.e.problem),
@@ -2489,36 +2612,46 @@ function shotImg(src, alt, attrs) {
 function screenshotExpandIcon() {
   return el("span", { class: "screenshot-expand" }, icon("full", 15));
 }
-function screenshotButton(frame, side, focusKey, className, ...children) {
-  return btn(children, event => showScreenshots(frame, event.currentTarget, side), {
-    class: className, "aria-label": "Open " + side + " screenshot", "aria-haspopup": "dialog", "data-focus": focusKey
-  });
+function screenshotButton(frame, view, attrs, ...children) {
+  return btn(children, event => showScreenshots(frame, event.currentTarget, view), { ...attrs, "aria-haspopup": "dialog" });
 }
-function showScreenshots(frame, trigger, initialView = "compare") {
+function showScreenshots(frame, trigger, initialView = "pair") {
   const dialog = $("screenshot-dialog");
   const sides = [["before", "Before", "ArrowLeft"], ["after", "After", "ArrowRight"]].filter(([key]) => frame[key]);
+  const paired = sides.length === 2;
+  const views = [...sides];
+  if (paired) views.push(["pair", "Compare"], ["swipe", "Swipe"]);
+  if (paired || frame.highlight) views.push(["diff", "Pixel diff"]);
   const images = el("div", { class: "screenshot-images" }, sides.map(([key, label]) =>
     el("figure", { "data-side": key }, el("figcaption", {}, label), el("img", { src: reviewResource(frame[key]), alt: label + ": " + frame.title }))));
+  const swipe = paired && swipeView(frame, S.swipe);
+  const pixels = frame.highlight && pixelDiffView(frame);
   let currentView;
-  const controls = sides.length === 2 ? el("div", { class: "tabs", role: "group", "aria-label": "Screenshot view" },
-    [...sides, ["compare", "Compare"]].map(([key, label, shortcut]) => btn(label, () => selectView(key), {
-      class: "seg", "data-view": key, "aria-keyshortcuts": shortcut,
+  const controls = views.length > 1 ? el("div", { class: "tabs", role: "group", "aria-label": "Screenshot view" },
+    views.map(([key, label, shortcut]) => btn(label, () => selectView(key), {
+      class: "seg", "data-view": key, disabled: key === "diff" && !pixels, "aria-keyshortcuts": shortcut,
       title: shortcut && label + (key === "before" ? " (←)" : " (→)")
     }))) : null;
-  const flip = controls && btn("Flip", () => selectView(currentView === "before" ? "after" : "before"),
+  const flip = paired && btn("Flip", () => selectView(currentView === "before" ? "after" : "before"),
     { class: "btn strong", "aria-label": "Flip between before and after", title: "Flip between before and after" });
   const viewStatus = controls && el("span", { class: "visually-hidden", role: "status" });
   function selectView(view) {
-    const scrollTop = currentView && currentView !== "compare" && view !== "compare" ? dialog.scrollTop : 0;
+    if (view === currentView) return;
+    const singleSide = view === "before" || view === "after";
+    const scrollTop = singleSide && (currentView === "before" || currentView === "after") ? dialog.scrollTop : 0;
     currentView = view;
-    images.classList.toggle("compare", view === "compare");
-    for (const figure of images.children) figure.hidden = view !== "compare" && figure.dataset.side !== view;
+    images.hidden = !singleSide && view !== "pair";
+    images.classList.toggle("compare", view === "pair");
+    for (const figure of images.children) figure.hidden = singleSide && figure.dataset.side !== view;
+    if (swipe) swipe.hidden = view !== "swipe";
+    if (pixels) pixels.hidden = view !== "diff";
     if (controls) for (const button of controls.children) button.setAttribute("aria-pressed", String(button.dataset.view === view));
-    if (viewStatus) viewStatus.textContent = { before: "Showing before", after: "Showing after", compare: "Showing before and after" }[view];
+    if (viewStatus) viewStatus.textContent = { before: "Showing before", after: "Showing after", pair: "Showing before and after",
+      swipe: "Showing swipe comparison", diff: "Showing pixel diff" }[view];
     dialog.scrollTop = scrollTop;
   }
   const switchWithArrow = event => {
-    if (!dialog.open || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.target.matches("input")) return;
     const side = sides.find(([, , shortcut]) => event.key === shortcut);
     if (!side) return;
     event.preventDefault();
@@ -2526,18 +2659,19 @@ function showScreenshots(frame, trigger, initialView = "compare") {
   };
   fill(dialog, el("div", { class: "screenshot-head" }, el("h2", { id: "screenshot-title" }, frame.title),
     controls && el("div", { class: "screenshot-tools" }, controls, flip),
-    closeDialogButton(dialog)), images, viewStatus);
-  selectView(sides.length === 1 ? sides[0][0] : initialView);
+    closeDialogButton(dialog)), el("div", { class: "screenshot-body" }, images, swipe, pixels), viewStatus);
+  selectView(initialView === "pair" && !paired ? sides[0][0] : initialView);
   dialog.addEventListener("close", () => {
-    document.removeEventListener("keydown", switchWithArrow);
+    dialog.removeEventListener("keydown", switchWithArrow);
     restoreDialogFocus(trigger);
   }, { once: true });
   dialog.showModal();
-  if (controls) document.addEventListener("keydown", switchWithArrow);
+  if (paired) dialog.addEventListener("keydown", switchWithArrow);
 }
 function pairView(f) {
-  const open = side => screenshotButton(f, side, "frame-preview:" + f.key + ":" + side,
-    "shot shot-button", shotImg(f[side], ""), screenshotExpandIcon());
+  const open = side => screenshotButton(f, "pair", {
+    class: "shot shot-button", "aria-label": "Open " + side + " screenshot", "data-focus": "frame-preview:" + f.key + ":" + side
+  }, shotImg(f[side], ""), screenshotExpandIcon());
   const after = f.after && (S.marking ? el("div", { class: "shot" }, shotImg(f.after, "After: " + f.title)) : open("after"));
   if (after) markable(after, f);
   return el("div", { class: "pair" },
@@ -2576,26 +2710,37 @@ function markable(container, frame) {
   });
   container.addEventListener("pointercancel", () => { start = null; });
 }
-function swipeView(f) {
-  const over = shotImg(f.after, "After: " + f.title, { class: "over" });
+function pixelDiffView(frame, { expandable = false } = {}) {
+  const preview = expandable ? screenshotButton(frame, "diff", {
+    class: "shot shot-button", "aria-label": "Open pixel diff", "data-focus": "frame-preview:" + frame.key + ":diff"
+  }, shotImg(frame.highlight, ""), screenshotExpandIcon()) : el("img", { src: reviewResource(frame.highlight),
+    alt: "After, with changed pixels in pink: " + frame.title, loading: "lazy" });
+  return el("div", { class: "solo pixel-diff" }, preview, el("p", { class: "px" }, el("i", { "aria-hidden": "true" }),
+    frame.changedPixels ? frame.changedPixels.toLocaleString("en-US") + " pixels changed" : "No pixels changed"));
+}
+function swipeView(f, position, { onInput, onChange } = {}) {
   const handle = el("div", { class: "handle", "aria-hidden": "true" }, el("span", {}, icon("swap", 14, 2.2)));
-  const range = el("input", { type: "range", min: 0, max: 100, value: S.swipe, class: "range", "aria-label": "Move the divider between before and after" });
-  const set = v => {
-    S.swipe = Math.round(v);
-    over.style.clipPath = "inset(0 0 0 " + S.swipe + "%)";
-    handle.style.left = S.swipe + "%";
-    range.value = S.swipe;
-  };
-  const wrap = el("div", { class: "shot swipe" }, shotImg(f.before, "Before: " + f.title), over, handle,
+  const range = el("input", { type: "range", min: 0, max: 100, value: position, class: "range", "aria-label": "Move the divider between before and after" });
+  const wrap = el("div", { class: "shot swipe" },
+    shotImg(f.before, "Before: " + f.title, { "data-side": "before" }),
+    shotImg(f.after, "After: " + f.title, { "data-side": "after" }), handle,
     el("span", { class: "badge left" }, "Before"), el("span", { class: "badge right" }, "After"));
+  const set = value => {
+    const divider = Math.round(value);
+    wrap.style.setProperty("--swipe-position", divider + "%");
+    range.value = divider;
+    onInput?.(divider);
+  };
   const at = event => { const r = wrap.getBoundingClientRect(); set(clamp((event.clientX - r.left) / r.width) * 100); };
   wrap.addEventListener("pointerdown", event => { wrap.setPointerCapture(event.pointerId); at(event); });
   wrap.addEventListener("pointermove", event => { if (event.buttons) at(event); });
-  wrap.addEventListener("pointerup", () => writeReviewLocation());
-  wrap.addEventListener("pointercancel", () => writeReviewLocation());
   range.addEventListener("input", () => set(Number(range.value)));
-  range.addEventListener("change", () => writeReviewLocation());
-  set(S.swipe);
+  if (onChange) {
+    wrap.addEventListener("pointerup", onChange);
+    wrap.addEventListener("pointercancel", onChange);
+    range.addEventListener("change", onChange);
+  }
+  set(position);
   return el("div", { class: "solo" }, wrap, range);
 }
 

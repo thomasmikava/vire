@@ -76,7 +76,7 @@ type relayResponse struct {
 	Header http.Header `json:"header,omitempty"`
 }
 
-func captureCommand(ctx context.Context, s store, r Review, project Config, l LocalConfig, projectHash, sub string, wait, fromStdin bool, in io.Reader, out io.Writer) error {
+func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, project Config, l LocalConfig, projectHash, sub string, wait, fromStdin bool, in io.Reader, out io.Writer) error {
 	var setup captureSetup
 	if fromStdin {
 		if err := decode(in, &setup); err != nil {
@@ -94,6 +94,7 @@ func captureCommand(ctx context.Context, s store, r Review, project Config, l Lo
 		_, err = fmt.Fprintln(out, "No capture scenarios were recorded.")
 		return err
 	}
+	plan.Approved = hub.capturePermission(s, plan, false).Approved
 	switch sub {
 	case "plan":
 		return encode(out, plan)
@@ -105,7 +106,7 @@ func captureCommand(ctx context.Context, s store, r Review, project Config, l Lo
 		if err := encode(out, plan); err != nil {
 			return err
 		}
-		fmt.Fprint(out, "Type APPROVE to run this capture plan: ")
+		fmt.Fprint(out, "Type APPROVE to allow Vire to run with this setup: ")
 		var answer string
 		if _, err := fmt.Fscanln(in, &answer); err != nil {
 			return err
@@ -113,42 +114,87 @@ func captureCommand(ctx context.Context, s store, r Review, project Config, l Lo
 		if answer != "APPROVE" {
 			return errors.New("capture plan was not approved")
 		}
-		if err := approvePlan(s, plan.ID); err != nil {
+		if err := hub.approvePlan(s, plan.ID, false); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(out, "Capture plan approved.")
+		_, err = fmt.Fprintln(out, "Permission saved. Vire can now run both versions.")
 		return err
 	}
-	if !plan.Approved && wait {
-		fmt.Fprintln(out, "Waiting for approval in the live review page.")
-		if err := waitForApproval(ctx, s, plan.ID); err != nil {
-			return err
-		}
-		plan.Approved = true
+	if len(pendingCaptureScenarios(r, scenarios, c, plan, hub.captureReadiness(s, r, project, projectHash).Missing)) == 0 {
+		_, err = fmt.Fprintln(out, "Capture is up to date.")
+		return err
 	}
-	if !plan.Approved {
+	if !plan.Approved && !wait {
 		flag := ""
 		if r.Working {
 			flag = " --working"
 		}
-		return fmt.Errorf("capture plan needs reviewer approval. Open vire review%s and choose Approve this plan, or use vire capture approve%s in a terminal", flag, flag)
+		return fmt.Errorf("capture plan needs reviewer approval. Open vire review%s and choose Allow Vire to run, or use vire capture approve%s in a terminal", flag, flag)
 	}
 	lock, err := s.lock("capture")
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	locked, err := s.read()
+	run := captureRun{Plan: plan.ID, Base: r.Commits.MergeBase, Head: r.Commits.Head}
+	defer func() {
+		switch run.Phase {
+		case captureWaiting:
+			run.Phase = ""
+		case captureRunning:
+			run.Phase = captureFailed
+		default:
+			return
+		}
+		_ = s.saveCaptureRun(run)
+	}()
+	currentScenarios := func() ([]Scenario, error) {
+		locked, err := s.read()
+		if err != nil {
+			return nil, err
+		}
+		if locked.Commits != r.Commits {
+			return nil, errors.New("capture plan changed while waiting; publish a new plan")
+		}
+		if err := checkCapturePlan(s, locked, plan); err != nil {
+			return nil, err
+		}
+		r = locked
+		return pendingCaptureScenarios(r, scenarios, c, plan, hub.captureReadiness(s, r, project, projectHash).Missing), nil
+	}
+	current, err := currentScenarios()
 	if err != nil {
 		return err
 	}
-	if locked.Commits != r.Commits {
-		return errors.New("capture plan changed while waiting; publish a new plan")
-	}
-	if err := checkCapturePlan(s, locked, plan); err != nil {
+	if len(current) == 0 {
+		_, err = fmt.Fprintln(out, "Capture is up to date.")
 		return err
 	}
-	r = locked
+	if !hub.capturePermission(s, plan, false).Approved && wait {
+		run.Phase = captureWaiting
+		if err := s.saveCaptureRun(run); err != nil {
+			return err
+		}
+		fmt.Fprintln(out, "Waiting for approval in the live review page.")
+		if err := hub.waitForApproval(ctx, s, plan.ID); err != nil {
+			return err
+		}
+		current, err = currentScenarios()
+		if err != nil {
+			return err
+		}
+		if len(current) == 0 {
+			_, err = fmt.Fprintln(out, "Capture is up to date.")
+			return err
+		}
+	}
+	if !hub.capturePermission(s, plan, false).Approved {
+		return errors.New("permission to run changed. Review the current capture setup")
+	}
+	run.Phase = captureRunning
+	if err := s.saveCaptureRun(run); err != nil {
+		return err
+	}
 	seed := ""
 	if l.Database == "copy" {
 		source := l.CopyFrom
@@ -165,17 +211,6 @@ func captureCommand(ctx context.Context, s store, r Review, project Config, l Lo
 		}
 	}
 	captureConfigID := digest([]byte(plan.ConfigHash + "\x00" + plan.Image))
-	r.AllCapture = r.AllCapture || r.CaptureConfigID != captureConfigID
-	for _, issue := range captureReadiness(s, r, project, projectHash).Missing {
-		if issue.Scenario != "" {
-			r.CaptureDirty = addUnique(r.CaptureDirty, issue.Scenario)
-		}
-	}
-	current := selectScenarios(r, scenarios, c)
-	if len(current) == 0 {
-		_, err = fmt.Fprintln(out, "Capture is up to date.")
-		return err
-	}
 	results := make(chan sideResult, 2)
 	captureCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
@@ -230,6 +265,13 @@ func captureCommand(ctx context.Context, s store, r Review, project Config, l Lo
 		return nil
 	})
 	if err != nil {
+		return err
+	}
+	run.Phase = captureComplete
+	if slices.ContainsFunc(evidence, func(e Evidence) bool { return e.Status != "verified" || e.Flaky }) {
+		run.Phase = captureFailed
+	}
+	if err := s.saveCaptureRun(run); err != nil {
 		return err
 	}
 	return encode(out, map[string]any{"captured": evidence, "review": s.dir})
@@ -326,7 +368,6 @@ func publishCapturePlan(ctx context.Context, s store, r Review, project Config, 
 	if len(setup) > 0 {
 		plan.Details["Setup"] = "Proposed for this review."
 	}
-	plan.Approved = approved(s, plan.ID)
 	err = writeJSON(filepath.Join(s.dir, "capture-plan.json"), plan)
 	return plan, c, scenarios, err
 }
@@ -336,15 +377,10 @@ func checkCapturePlan(s store, r Review, expected capturePlan) error {
 	if err != nil {
 		return err
 	}
-	changed := errors.New("the capture plan changed. Publish and approve the current plan")
-	if published.ID != expected.ID || !approved(s, expected.ID) {
-		return changed
+	if published.ID != expected.ID {
+		return errCapturePlanChanged
 	}
-	c, _, hash, err := configs(s.repo)
-	if err != nil {
-		return err
-	}
-	c, hash, err = applyCaptureSetup(c, hash, published.Setup)
+	c, _, err := verifiedCaptureConfig(s, published)
 	if err != nil {
 		return err
 	}
@@ -352,12 +388,12 @@ func checkCapturePlan(s store, r Review, expected capturePlan) error {
 	if err != nil {
 		return err
 	}
-	id, err := planID(hash, published.Image, scenarios)
+	id, err := planID(published.ConfigHash, published.Image, scenarios)
 	if err != nil {
 		return err
 	}
 	if id != expected.ID {
-		return changed
+		return errCapturePlanChanged
 	}
 	return nil
 }
@@ -539,17 +575,12 @@ func approved(s store, id string) bool {
 	return strings.TrimSpace(string(data)) == id
 }
 
-func waitForApproval(ctx context.Context, s store, id string) error {
+func (h reviewHub) waitForApproval(ctx context.Context, s store, id string) error {
 	ctx, stop := context.WithTimeout(ctx, 5*time.Minute)
 	defer stop()
 	ticks := time.NewTicker(400 * time.Millisecond)
 	defer ticks.Stop()
-	for !approved(s, id) {
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf("capture approval pending: %w", ctx.Err())
-		case <-ticks.C:
-		}
+	for {
 		plan, err := readPlan(s)
 		if err != nil {
 			return err
@@ -557,11 +588,18 @@ func waitForApproval(ctx context.Context, s store, id string) error {
 		if plan.ID != id {
 			return errors.New("capture plan changed while waiting")
 		}
+		if h.capturePermission(s, plan, false).Approved {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("capture approval pending: %w", ctx.Err())
+		case <-ticks.C:
+		}
 	}
-	return nil
 }
 
-func approvePlan(s store, id string) error {
+func (h reviewHub) approvePlan(s store, id string, remember bool) error {
 	lock, err := s.lock("capture-plan")
 	if err != nil {
 		return err
@@ -571,16 +609,18 @@ func approvePlan(s store, id string) error {
 	if err != nil {
 		return err
 	}
-	c, _, hash, err := configs(s.repo)
+	config, local, err := verifiedCaptureConfig(s, plan)
 	if err != nil {
 		return err
 	}
-	_, hash, err = applyCaptureSetup(c, hash, plan.Setup)
-	if err != nil {
-		return err
-	}
-	if id != plan.ID || hash != plan.ConfigHash {
+	if id == "" || id != plan.ID {
 		return errors.New("the capture plan changed; regenerate it")
+	}
+	if remember {
+		if len(captureAskReasons(s.repo, config, local)) > 0 {
+			return errors.New("this setup needs its own approval. Clear “Remember for this repository” and try again")
+		}
+		return h.setCaptureMode(s.repo.root, captureAutomatic)
 	}
 	return writeAtomic(filepath.Join(s.dir, "capture.approved"), []byte(id+"\n"))
 }

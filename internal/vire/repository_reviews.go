@@ -11,13 +11,16 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/gofrs/flock"
 )
 
 const maxRepositoryInstructions = 8000
 
 type repositorySettings struct {
 	Root         string `json:"root"`
-	Instructions string `json:"instructions"`
+	Instructions string `json:"instructions,omitempty"`
+	CaptureMode  string `json:"captureMode,omitempty"`
 }
 
 func repositoryID(root string) string { return digest([]byte(filepath.Clean(root))) }
@@ -68,9 +71,34 @@ func (h reviewHub) reviewInstructions(root string) (string, error) {
 	return settings.Instructions, err
 }
 
+func (h reviewHub) updateRepositorySettings(root string, edit func(*repositorySettings)) error {
+	path := h.repositorySettingsPath(repositoryID(root))
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	lock := flock.New(path + ".lock")
+	if err := lock.Lock(); err != nil {
+		return err
+	}
+	defer lock.Close()
+	settings, err := h.readRepositorySettings(repositoryID(root))
+	if err != nil {
+		return err
+	}
+	settings.Root = root
+	edit(&settings)
+	if settings.Instructions != "" || settings.CaptureMode != "" {
+		return writeJSON(path, settings)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
 func (h reviewHub) serveRepository(w http.ResponseWriter, r *http.Request, resource, origin string) {
 	id, action, slash := strings.Cut(resource, "/")
-	readable := action == "instructions" || action == "path"
+	readable := action == "instructions" || action == "path" || action == "capture-mode"
 	if !slash || !hexID(id, 64) || (!readable && action != "delete-reviews") {
 		http.NotFound(w, r)
 		return
@@ -127,6 +155,10 @@ func (h reviewHub) serveRepository(w http.ResponseWriter, r *http.Request, resou
 		_, _ = io.WriteString(w, settings.Root)
 		return
 	}
+	if action == "capture-mode" {
+		h.serveCaptureMode(w, r, settings)
+		return
+	}
 	if r.Method == http.MethodGet {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"instructions": settings.Instructions})
@@ -145,18 +177,35 @@ func (h reviewHub) serveRepository(w http.ResponseWriter, r *http.Request, resou
 		http.Error(w, "Use 8,000 characters or fewer.", http.StatusBadRequest)
 		return
 	}
-	path := h.repositorySettingsPath(id)
-	if strings.TrimSpace(*update.Instructions) == "" {
-		err = os.Remove(path)
-		if errors.Is(err, os.ErrNotExist) {
-			err = nil
-		}
-	} else {
+	err = h.updateRepositorySettings(settings.Root, func(settings *repositorySettings) {
 		settings.Instructions = *update.Instructions
-		err = writeJSON(path, settings)
-	}
+		if strings.TrimSpace(settings.Instructions) == "" {
+			settings.Instructions = ""
+		}
+	})
 	if err != nil {
 		http.Error(w, "Vire could not save the AI review instructions.", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (h reviewHub) serveCaptureMode(w http.ResponseWriter, r *http.Request, settings repositorySettings) {
+	if r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"mode": settings.captureMode()})
+		return
+	}
+	var update struct {
+		Mode string `json:"mode"`
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1024)
+	if err := decode(r.Body, &update); err != nil || update.Mode != captureAsk && update.Mode != captureAutomatic {
+		http.Error(w, "Choose when Vire should ask before running.", http.StatusBadRequest)
+		return
+	}
+	if err := h.setCaptureMode(settings.Root, update.Mode); err != nil {
+		http.Error(w, "Vire could not save screenshot settings.", http.StatusInternalServerError)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

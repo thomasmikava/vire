@@ -105,9 +105,13 @@ document.addEventListener("keydown", event => {
   }
 }, true);
 
-async function fetchSource(index, file) {
+async function fetchSource(index, file, card) {
   const query = new URLSearchParams({ base: index.base, head: index.head });
   if (file !== undefined) query.set("file", file);
+  if (card) {
+    query.set("card", card.id);
+    query.set("revision", card.revision);
+  }
   const response = await fetch(reviewResource("changes?" + query));
   if (!response.ok) throw new Error(await response.text());
   return response.json();
@@ -158,32 +162,61 @@ function fileViewStatus(file) {
   return typeof full === "string" || part?.fingerprint ? "changed" : "unviewed";
 }
 
-function fileReviewProgress(files = codeIndex?.files) {
-  if (!files || codeIndex.working && !codeIndex.saved) return null;
-  const viewed = files.filter(file => fileViewStatus(file) === "viewed").length;
+function fileReviewProgress(files = codeIndex?.files, scopes) {
+  if (!files || scopes === null || codeIndex.working && !codeIndex.saved) return null;
+  if (scopes) files = files.filter(file => scopes.has(file.path));
+  const viewed = files.filter(file => scopedFileViewStatus(file, scopes) === "viewed").length;
   return { viewed, total: files.length, remaining: files.length - viewed };
 }
 
-function renderFileReviewProgress(files) {
-  const progress = fileReviewProgress(files);
+function renderFileReviewProgress(files, scopes) {
+  const progress = fileReviewProgress(files, scopes);
   if (!progress?.total) return null;
-  const label = `${progress.viewed} of ${progress.total} files viewed`;
+  const suffix = scopes ? " files’ relevant blocks viewed" : " files viewed";
+  const label = `${progress.viewed} of ${progress.total}${suffix}`;
   return el("div", { class: "file-review-progress", "data-complete": progress.remaining === 0 ? "true" : null },
     el("div", { class: "file-review-caption" }, progress.remaining === 0 && icon("approve", 15, 2.2),
-      el("span", {}, el("strong", {}, String(progress.viewed)), " of " + progress.total + " files viewed")),
+      el("span", {}, el("strong", {}, String(progress.viewed)), " of " + progress.total + suffix)),
     el("progress", { class: "file-progress-meter", value: progress.viewed, max: progress.total,
-      "aria-label": "Files viewed", "aria-valuetext": label }));
+      "aria-label": scopes ? "Relevant blocks viewed across files" : "Files viewed", "aria-valuetext": label }));
 }
 
-function nextUnviewedFile(files, from) {
+function nextUnviewedFile(files, from, scopes) {
   const start = files.indexOf(from);
   for (let offset = 1; offset <= files.length; offset++) {
     const file = files[(start + offset) % files.length];
-    const state = fileViewStatus(file);
+    const state = scopedFileViewStatus(file, scopes);
     if (file !== from && state && state !== "viewed") return file;
   }
   return null;
 }
+
+function itemSourceScopes(card) {
+  if (!card || staticReview) return undefined;
+  if (!codeIndex?.files || card.change === "removed") return null;
+  const index = codeIndex;
+  const cached = index.itemSourceScopes ??= new Map();
+  const key = JSON.stringify([card.id, card.revision, card.hunks, card.sources]);
+  if (!cached.has(key)) {
+    const state = { ranges: null, error: false };
+    cached.set(key, state);
+    fetchSource(index, undefined, card).then(ranges => { state.ranges = new Map(Object.entries(ranges)); },
+      () => { state.error = true; }).then(() => {
+      if (codeIndex === index && S.view === card.id) renderReviewUpdate();
+    });
+  }
+  return cached.get(key);
+}
+
+function scopedFileViewStatus(file, scopes) {
+  if (scopes === undefined) return fileViewStatus(file);
+  const ranges = scopes?.get(file.path);
+  if (!ranges?.length || !file.fingerprint) return null;
+  const { checked, mixed } = viewedScope(file, ranges);
+  return checked ? "viewed" : mixed ? "partial" : "unviewed";
+}
+
+const ITEM_SOURCE_VIEW_LABEL = { viewed: "Relevant blocks viewed", partial: "Relevant blocks partly viewed", unviewed: "Relevant blocks unviewed" };
 
 function itemCodeFiles(card) {
   if (card?.change === "removed") return [];
@@ -204,23 +237,29 @@ function sourceFileLinks(card) {
   const clickable = staticReview ? new Set() : new Set(itemCodeFiles(card));
   const changes = new Map(arr(codeIndex?.files).map(file => [file.path, file]));
   const files = [...new Set(card.sources)].map(path => changes.get(path) || { path });
+  const scopeInfo = itemSourceScopes(card);
   const folders = folderState("source:" + card.id);
   const list = el("ul", { class: "source-files mono", onfileviewchange: paint });
   function fileRow(file, label, depth) {
     const { path } = file;
     const style = depth === undefined ? null : { paddingInlineStart: fileIndent(depth, 30) };
     const name = [fileStatusBadge(file.status), el("span", {}, label)];
-    const button = clickable.has(path) ? btn([...name, icon("right", 15, 1.8)],
+    const state = scopedFileViewStatus(file, scopeInfo?.ranges ?? null);
+    const mark = state === "viewed" || state === "partial" ? el("span", { class: "source-link-mark", "data-state": state,
+      title: ITEM_SOURCE_VIEW_LABEL[state], "aria-hidden": "true" },
+      state === "viewed" && icon("approve", 14, 2.2), state === "viewed" ? "Viewed" : "Partly viewed") : el("span");
+    const button = clickable.has(path) ? btn([...name, mark, icon("right", 15, 1.8)],
       event => openItemCodeModal(event.currentTarget, card.id, path),
-      { class: "source-link", style, title: path, "aria-label": fileStatusLabel(file), "aria-haspopup": "dialog",
-        "aria-controls": "item-code-dialog", "data-focus": "code:file:" + path, ...sourceContextEvents({ file }) }) :
+      { class: "source-link", style, title: path, "aria-label": [fileStatusLabel(file), ITEM_SOURCE_VIEW_LABEL[state]].filter(Boolean).join(", "),
+        "aria-haspopup": "dialog", "aria-controls": "item-code-dialog", "data-focus": "code:file:" + path,
+        ...sourceContextEvents({ file, card, scopeInfo }) }) :
       el("span", { class: "source-path", style, title: path }, name);
     return el("li", {}, button);
   }
   function paint() {
     list.dataset.view = fileView;
     const folderEvents = !staticReview && codeIndex?.files && (folder => ({
-      "data-focus": "code:source-folder:" + card.id + ":" + folder, ...sourceContextEvents({ folder, files, card })
+      "data-focus": "code:source-folder:" + card.id + ":" + folder, ...sourceContextEvents({ folder, files, card, scopeInfo })
     }));
     fill(list, fileView === "tree" ? fileTreeRows(files, fileRow, folders, { folderEvents }) : files.map(file => fileRow(file, file.path)));
   }
@@ -228,51 +267,62 @@ function sourceFileLinks(card) {
   return { list, menu: fileViewMenu("details:files") };
 }
 
-function sourceContextEvents({ file, folder, files, card }) {
+function sourceContextEvents({ file, folder, files, card, scopeInfo }) {
   if (!("showPopover" in HTMLElement.prototype)) return {};
   function open(event) {
-    const targets = (file ? [file] : files.filter(source => source.path.startsWith(folder + "/"))).filter(source => source.fingerprint);
-    if (!file && !targets.length) return;
+    const scopes = card ? scopeInfo?.ranges ?? null : undefined;
+    const targets = (file ? [file] : files.filter(source => source.path.startsWith(folder + "/")))
+      .filter(source => source.fingerprint && (!card || scopes?.has(source.path)));
+    if (!card && !file && !targets.length) return;
     event.preventDefault();
     const anchor = event.currentTarget;
     const index = codeIndex;
-    const hasViewed = targets.some(target => ["viewed", "partial"].includes(fileViewStatus(target)));
-    const hasUnviewed = targets.some(target => fileViewStatus(target) !== "viewed");
+    const hasViewed = targets.some(target => ["viewed", "partial"].includes(scopedFileViewStatus(target, scopes)));
+    const hasUnviewed = targets.some(target => scopedFileViewStatus(target, scopes) !== "viewed");
     const pending = targets.some(target => savingFileViews.has(target.path));
     const options = [];
     const menuAttrs = { class: "review-action", role: "menuitem", tabindex: "-1" };
     if (file) {
       const url = new URL(location.href);
-      url.searchParams.set("files", "all");
+      url.searchParams.set("files", card ? "item" : "all");
       url.searchParams.set("file", file.path);
       options.push(el("a", { ...menuAttrs, href: url.href, target: "_blank", rel: "noopener", onclick: () => setTimeout(() => close(true), 0) },
-        icon("external", 16, 1.8), "Open diff in new tab"));
+        icon("external", 16, 1.8), card ? "Open item diff in new tab" : "Open diff in new tab"));
     }
     if (hasUnviewed) options.push(markOption(true));
     if (hasViewed) options.push(markOption(false));
 
     function markOption(viewed) {
       const state = viewed ? "viewed" : "unviewed";
-      const label = (folder ? "Mark all files as " : "Mark entire file as ") + state;
+      const label = (card ? "Mark relevant blocks as " : folder ? "Mark all files as " : "Mark entire file as ") + state;
       return btn([icon(viewed ? "approve" : "square", 16, 1.8), label], async () => {
         close(true);
         let failed;
         const change = { onError: error => { failed = error; } };
-        if (folder) {
+        if (card) {
+          change.endpoint = "item-source-view";
+          change.scopes = scopes;
+          change.body = { base: index.base, head: index.head, card: card.id, revision: card.revision,
+            ...(file ? { path: file.path } : { folder }) };
+        } else if (folder) {
           change.endpoint = "folder-view";
-          change.body = { folder, base: index.base, head: index.head, card: card?.id, revision: card?.revision };
+          change.body = { folder, base: index.base, head: index.head };
         }
         if (await persistFileViews(targets, viewed, change)) {
-          if (folder) toast(`${targets.length} ${targets.length === 1 ? "file" : "files"} marked as ${state}.`);
+          if (card) toast("Relevant blocks marked as " + state + ".");
+          else if (folder) toast(`${targets.length} ${targets.length === 1 ? "file" : "files"} marked as ${state}.`);
         } else if (failed) toast(failed.message, { problem: true });
       }, { ...menuAttrs, disabled: pending });
     }
 
     if (sourceMenu) sourceMenu.remove();
     const focusable = options.filter(option => !option.disabled);
+    const note = card && !targets.length
+      ? scopes ? "No relevant blocks linked." : scopeInfo?.error ? "Couldn’t load relevant blocks." : "Loading relevant blocks…"
+      : folder && targets.length + (targets.length === 1 ? " changed file" : " changed files") + (card ? " with relevant blocks" : "");
     const menu = sourceMenu = el("div", { class: "action-menu-options source-context-menu", popover: "auto", role: "menu",
       "aria-label": (file ? "File actions for " + file.path : "Folder actions for " + folder), tabindex: "-1",
-      "aria-describedby": folder ? "source-context-count" : null,
+      "aria-describedby": note ? "source-context-count" : null,
       onkeydown: event => {
         if (event.key === "Escape" || event.key === "Tab") {
           if (event.key === "Escape") {
@@ -288,8 +338,7 @@ function sourceContextEvents({ file, folder, files, card }) {
           focusable[target].focus({ preventScroll: true });
         }
       }, ontoggle: event => { if (event.newState === "closed") close(false); } },
-      folder && el("div", { id: "source-context-count", class: "source-context-count", role: "presentation" },
-        targets.length + (targets.length === 1 ? " changed file" : " changed files")), options);
+      note && el("div", { id: "source-context-count", class: "source-context-count", role: "presentation" }, note), options);
     (anchor.closest("dialog[open]") || document.body).append(menu);
     menu.showPopover();
     const { width, height } = menu.getBoundingClientRect();
@@ -354,7 +403,7 @@ function restoreCodeOrigin() {
 
 async function loadCodeFile(view, index, selected, update) {
   const file = selected.path;
-  const request = view.request = { index, file };
+  const request = view.request = { index, file, preferredScope: view.preferredScope };
   try { request.diff = await fetchSource(index, file); }
   catch { request.error = true; }
   if (codeIndex !== index || view.request !== request) return;
@@ -375,6 +424,7 @@ async function loadCodeFile(view, index, selected, update) {
 
 function renderCodePage(item) {
   const card = S.code === "item" ? item : null;
+  codePage.preferredScope = card ? "relevant" : null;
   const selection = codeSelection(card, S.codeFile);
   if (selection.files) S.codeFile = selection.selected?.path || null;
   const select = path => {
@@ -398,7 +448,7 @@ function renderCodePage(item) {
     el("div", { class: "code-head-title" }, expand, back, el("div", { class: "code-heading" },
       el("h1", { id: "code-title", tabindex: "-1", "data-focus": "code-title" }, card ? "Item source files" : "Changed files"),
       (card || codeIndex.working) && el("p", {}, [card?.title, codeIndex.saved ? "Saved working tree" : codeIndex.working && "Working tree"].filter(Boolean).join(" · ")))),
-    el("div", { class: "code-head-actions" }, renderFileReviewProgress(selection.files),
+    el("div", { class: "code-head-actions" }, renderFileReviewProgress(selection.files, selection.scopes),
       codeIndex.working && btn(codeIndex.saved && codePage.savingSnapshot ? "Saving snapshot…" : codeIndex.saved ? "Refresh snapshot" : "Refresh files",
         () => codeIndex.saved ? refreshWorkingSnapshot() : refreshCodeFiles(render), { "data-focus": "code:refresh", disabled: codePage.savingSnapshot }),
       card && btn("All changed files", () => openCodePage("all", S.codeFile), { "data-focus": "code:all" })));
@@ -409,7 +459,7 @@ function renderCodePage(item) {
 function openItemCodeModal(trigger, card, file) {
   const dialog = $("item-code-dialog");
   const content = el("div", { class: "code-modal-body" });
-  const view = itemCodeModal = { card, file, query: "", request: null, content };
+  const view = itemCodeModal = { card, file, query: "", request: null, content, preferredScope: file ? "relevant" : null };
   dialog.replaceChildren(content);
   renderItemCodeModal();
   dialog.showModal();
@@ -443,7 +493,7 @@ function renderItemCodeModal() {
   const position = readCodePosition(dialog);
   const close = closeDialogButton(dialog, { title: null, ...fileControlTip("Close"), "data-focus": "diff:modal:close" });
   fill(view.content, el("header", { class: "dialog-header code-modal-header" }, el("div", { class: "code-heading" },
-    el("h2", { id: "item-code-title" }, "Item source files"), el("p", {}, card.title)), renderFileReviewProgress(selection.files), close),
+    el("h2", { id: "item-code-title" }, "Item source files"), el("p", {}, card.title)), renderFileReviewProgress(selection.files, selection.scopes), close),
     renderCodeWorkspace(view, card, selection, select, update, "diff:modal"));
   restoreCodePosition(position, dialog);
   if (active) {
@@ -457,7 +507,10 @@ function codeSelection(card, path) {
   const sources = card && new Set(card.change === "removed" ? [] : arr(card.sources));
   const files = sources ? codeIndex.files?.filter(file => sources.has(file.path)) : codeIndex.files;
   const ordered = files && (fileView === "tree" ? treeFileOrder(buildFileTree(files)) : files);
-  return { files, ordered, selected: files?.find(file => file.path === path) || (ordered && nextUnviewedFile(ordered)) || ordered?.[0] };
+  const scopeInfo = itemSourceScopes(card);
+  const scopes = card ? scopeInfo?.ranges ?? null : undefined;
+  return { files, ordered, scopes, scopeInfo, selected: files?.find(file => file.path === path) ||
+    (ordered && nextUnviewedFile(ordered, undefined, scopes)) || ordered?.[0] };
 }
 
 function handleCodeShortcut(event) {
@@ -553,8 +606,8 @@ function fileStatusLabel(file) {
   return file.status ? (FILE_STATUS[file.status] || "Changed") + " " + file.path : file.path;
 }
 
-function fileViewIndicator(state) {
-  return state && el("span", { class: "file-view-indicator", "data-state": state, title: FILE_VIEW_LABEL[state], "aria-hidden": "true" },
+function fileViewIndicator(state, label = FILE_VIEW_LABEL[state]) {
+  return state && el("span", { class: "file-view-indicator", "data-state": state, title: label, "aria-hidden": "true" },
     state === "viewed" ? icon("approve", 15, 2.2) : state === "changed" ? icon("clock", 14, 1.8) : null);
 }
 
@@ -644,11 +697,11 @@ function fileTreeRows(files, fileRow, folders, { searching = false, folderEvents
   return rows(tree, "", 0, fullTree || tree);
 }
 
-function codeFileNavigator(view, files, selected, select, update, focus, card) {
+function codeFileNavigator(view, files, selected, select, update, focus, card, scopes, scopeInfo) {
   const folders = folderState("review");
-  const progress = fileReviewProgress(files);
+  const progress = fileReviewProgress(files, scopes);
   const fullTree = fileView === "tree" && buildFileTree(files);
-  const folderEvents = folder => ({ "data-focus": focus + ":folder:" + folder, ...sourceContextEvents({ folder, files, card }) });
+  const folderEvents = folder => ({ "data-focus": focus + ":folder:" + folder, ...sourceContextEvents({ folder, files, card, scopeInfo }) });
   const results = el("ul", {});
   const empty = el("p", { class: "file-search-empty", role: "status" }, "No matching files.");
   const list = el("div", { class: "code-file-list scroll" }, results, empty);
@@ -703,22 +756,28 @@ function codeFileNavigator(view, files, selected, select, update, focus, card) {
   }
   function fileRow(file, label, depth) {
     const style = depth === undefined ? null : { paddingInlineStart: fileIndent(depth, 25) };
-    const state = fileViewStatus(file);
+    const state = scopedFileViewStatus(file, scopes);
+    const stateLabel = (card ? ITEM_SOURCE_VIEW_LABEL : FILE_VIEW_LABEL)[state];
     return el("li", {}, btn([
       fileStatusBadge(file.status),
-      el("span", { class: "file-path mono" }, label), fileViewIndicator(state)], () => pick(file.path),
-    { class: "diff-file", style, title: file.path, "aria-label": [fileStatusLabel(file), FILE_VIEW_LABEL[state]].filter(Boolean).join(", "), ...sourceContextEvents({ file }),
+      el("span", { class: "file-path mono" }, label), fileViewIndicator(state, stateLabel)], () => pick(file.path),
+    { class: "diff-file", style, title: file.path, "aria-label": [fileStatusLabel(file), stateLabel].filter(Boolean).join(", "),
+      ...sourceContextEvents({ file, card, scopeInfo }),
       "aria-current": file === selected ? "true" : null, "data-focus": focus + ":file:" + file.path }));
   }
   let matches;
   function filter() {
     const terms = fileSearchTerms(view.query);
     const queueOnly = progress && view.needsReview;
-    matches = files.filter(file => (!queueOnly || fileViewStatus(file) !== "viewed") && fileMatchesSearch(file, terms));
+    matches = files.filter(file => {
+      const state = scopedFileViewStatus(file, scopes);
+      return (!queueOnly || state && state !== "viewed") && fileMatchesSearch(file, terms);
+    });
     list.dataset.view = fileView;
     fill(results, fileView === "tree" ? fileTreeRows(matches, fileRow, folders, { searching: terms.length > 0 || queueOnly, folderEvents, fullTree }) :
       matches.map(file => fileRow(file, file.path)));
-    empty.textContent = queueOnly && progress.remaining === 0 ? "All files viewed." : queueOnly ? "No unviewed files match." : "No matching files.";
+    empty.textContent = queueOnly && progress.remaining === 0 ? card ? "All relevant blocks viewed." : "All files viewed."
+      : queueOnly ? "No unviewed files match." : "No matching files.";
     empty.hidden = matches.length > 0;
   }
   setFilesOpen(Boolean(view.filesOpen));
@@ -726,7 +785,7 @@ function codeFileNavigator(view, files, selected, select, update, focus, card) {
   return panel;
 }
 
-function renderCodeWorkspace(view, card, { files, ordered, selected }, select, update, focus) {
+function renderCodeWorkspace(view, card, { files, ordered, selected, scopes, scopeInfo }, select, update, focus) {
   if (selected && (view.request?.index !== codeIndex || view.request.file !== selected.path)) loadCodeFile(view, codeIndex, selected, update);
   const retry = run => btn("Try again", run, { "data-focus": focus + ":retry" });
   const message = (text, action, problem = false) => el("div", { class: "diff-message" + (problem ? " problem-text" : ""), role: "status" }, el("p", {}, text), action);
@@ -738,17 +797,20 @@ function renderCodeWorkspace(view, card, { files, ordered, selected }, select, u
     select(target.path);
     document.querySelector(`[data-focus="${focus}:diff-title"]`)?.focus({ preventScroll: true });
   }
-  const needsReview = selected?.fingerprint && view.needsReview;
-  const queue = needsReview ? ordered.filter(file => file === selected || fileViewStatus(file) !== "viewed") : ordered;
+  const needsReview = selected?.fingerprint && view.needsReview && scopes !== null;
+  const queue = needsReview ? ordered.filter(file => {
+    const state = scopedFileViewStatus(file, scopes);
+    return file === selected || state && state !== "viewed";
+  }) : ordered;
   const index = queue ? queue.indexOf(selected) : -1;
-  const markAndNext = needsReview && fileViewStatus(selected) !== "viewed" && nextUnviewedFile(ordered, selected);
+  const markAndNext = !card && needsReview && fileViewStatus(selected) !== "viewed" && nextUnviewedFile(ordered, selected);
   const navigation = files?.length > 1 && el("div", { class: "diff-file-navigation", role: "group", "aria-label": "Navigate changed files" },
     fileNavigationButton("left", "Previous file", "[", queue?.[index - 1], navigate),
     fileNavigationButton("right", "Next file", "]", queue?.[index + 1], navigate));
   const header = (ranges, ...layout) => {
     const actions = selected.fingerprint && el("div", { class: "diff-review-actions" },
       fileViewedControl(view, selected, request, update, focus, ranges),
-      needsReview && !ranges && btn(["Mark & next", icon("arrow", 15, 1.8)], () => saveFileViewed(view, selected, request, true, update, null, () => {
+      !card && needsReview && !ranges && btn(["Mark & next", icon("arrow", 15, 1.8)], () => saveFileViewed(view, selected, request, true, update, null, () => {
         const target = nextUnviewedFile(ordered, selected);
         if (target) navigate(target);
       }), { class: "btn diff-next-file", "data-focus": focus + ":mark-next", title: markAndNext?.path,
@@ -771,6 +833,8 @@ function renderCodeWorkspace(view, card, { files, ordered, selected }, select, u
     contents = el("section", { class: "code-comparison", "aria-label": "File comparison" }, header(), loading);
   } else {
     const image = request.diff.images;
+    if (image && request.imageText === undefined && request.preferredScope === "relevant" &&
+        request.diff.hunks?.some(hunk => hunk.header && arr(card?.hunks).includes(hunk.id))) request.imageText = true;
     const alternate = image && request.diff.hunks?.some(hunk => hunk.header) &&
       btn(request.imageText ? "Image preview" : "Text diff", () => { request.imageText = !request.imageText; update(); },
         { "data-focus": "diff:image:toggle" });
@@ -778,7 +842,8 @@ function renderCodeWorkspace(view, card, { files, ordered, selected }, select, u
       codeComparison(selected, request, card, alternate, header, update);
   }
 
-  return selected ? el("div", { class: "code-workspace" }, codeFileNavigator(view, files, selected, select, update, focus, card), contents) : contents;
+  return selected ? el("div", { class: "code-workspace" },
+    codeFileNavigator(view, files, selected, select, update, focus, card, scopes, scopeInfo), contents) : contents;
 }
 
 function fileNavigationButton(symbol, label, shortcut, file, navigate) {
@@ -826,16 +891,16 @@ async function saveFileViewed(view, file, request, viewed, update, ranges, advan
 }
 
 async function persistFileViews(files, viewed, { endpoint = "file-view", body = { path: files[0].path, fingerprint: files[0].fingerprint },
-  update = renderReviewUpdate, onError } = {}) {
+  update = renderReviewUpdate, onError, scopes } = {}) {
   if (files.some(file => savingFileViews.has(file.path))) return false;
   const index = codeIndex;
-  for (const file of files) savingFileViews.set(file.path, { viewed, ranges: body.ranges || null });
+  for (const file of files) savingFileViews.set(file.path, { viewed, ranges: scopes?.get(file.path) || body.ranges || null });
   update();
   try {
     await post(endpoint, { ...body, viewed });
     try { await refresh(); } catch {
       // Partial coverage needs the server's merged state on the next poll.
-      if (!body.ranges) {
+      if (!body.ranges && !scopes) {
         const marks = Object.assign(Object.create(null), review.fileViews);
         const parts = Object.assign(Object.create(null), review.filePartViews);
         for (const file of files) {
@@ -1279,7 +1344,8 @@ function imageComparison(file, request, alternate, header) {
 
 function displayedChangeRanges(excerpts) {
   const ranges = [];
-  for (const [side, number] of codeSides) {
+  // Match the server's range order so scoped and direct marks share pending state.
+  for (const [side, number] of codeSides.toReversed()) {
     let last;
     for (const block of excerpts) for (const line of block.lines) {
       if (!line.focus || line.mark !== (side === "before" ? "-" : "+")) continue;
@@ -1372,9 +1438,12 @@ function codeComparison(file, request, card, alternate, header, update) {
     ["relevant", "Relevant blocks", hasRelevant, "This item has no linked blocks in this file."],
     ["exact", "Exact lines", hasExact, lookup?.result ? "No exact lines found." : "Exact lines are unavailable for this diff."]
   ];
+  const firstView = !request.scopeInitialized;
+  request.scopeInitialized = true;
+  if (firstView && hasRelevant && request.preferredScope === "relevant") request.scope = "relevant";
   if (hasExact && request.exactLookup !== lookup.id) {
     request.exactLookup = lookup.id;
-    request.scope = "exact";
+    if (!firstView || request.scope !== "relevant") request.scope = "exact";
   }
   const defaultScope = hasExact ? "exact" : hasRelevant ? "relevant" : "full";
   const selectedScope = scopes.some(([name, , available]) => available && name === request.scope) ? request.scope : defaultScope;

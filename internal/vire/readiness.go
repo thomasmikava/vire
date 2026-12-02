@@ -333,6 +333,11 @@ func screenshotProblem(s store, r Review, requirement screenshotRequirement, web
 }
 
 func captureReadiness(s store, r Review, c Config, configHash string) CaptureReadiness {
+	hub, _ := localReviewHub()
+	return hub.captureReadiness(s, r, c, configHash)
+}
+
+func (h reviewHub) captureReadiness(s store, r Review, c Config, configHash string) CaptureReadiness {
 	result := CaptureReadiness{Status: "ready", Missing: []CaptureIssue{}}
 	plan, planErr := readPlan(s)
 	if planErr == nil && configHash != "" {
@@ -385,7 +390,7 @@ func captureReadiness(s store, r Review, c Config, configHash string) CaptureRea
 	} else if planErr == nil {
 		if expected, err := planID(configHash, plan.Image, scenarios); err == nil && expected == plan.ID {
 			result.NextAction = "approve"
-			if approved(s, plan.ID) {
+			if h.capturePermission(s, plan, false).Approved {
 				result.NextAction = "capture"
 				if slices.ContainsFunc(r.Evidence, func(e Evidence) bool {
 					return e.Kind == "web" && e.ID == "capture:"+e.Scenario &&
