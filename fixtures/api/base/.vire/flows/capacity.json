@@ -1,0 +1,8 @@
+{
+  "id":"capacity","title":"Workshop capacity",
+  "nodes":[
+    {"id":"capacity","title":"Read capacity","kind":"endpoint","roles":["booking app"]},
+    {"id":"health","title":"Check service health","kind":"endpoint","roles":["booking app"]}
+  ],
+  "edges":[{"from":"health","to":"capacity","trigger":"Service responds, then read capacity"}]
+}

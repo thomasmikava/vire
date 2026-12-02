@@ -1,0 +1,18 @@
+<a href="/requests">← My requests</a>
+<p class="label">Workshop request</p>
+<h1>{{workshop}}</h1>
+<p class="intro">{{note}}</p>
+<section class="card">
+  <div class="row"><h2>Request details</h2><span class="chip {{status}}">{{status}}</span></div>
+  <dl><dt>When</dt><dd>{{day}}</dd><dt>Room</dt><dd>{{room}}</dd><dt>Request</dt><dd data-member-code>{{id}}</dd></dl>
+  <p id="withdrawn-note" class="message" {{withdrawn}}>You withdrew this request. It will stay in your request history.</p>
+  <button id="withdraw" class="secondary" {{pending}} onclick="document.querySelector('#confirm-dialog').showModal()">Withdraw request</button>
+</section>
+<dialog id="confirm-dialog">
+  <h2>Withdraw this request?</h2>
+  <p>You will give up your pending place for this workshop.</p>
+  <form action="/requests/{{id}}/withdraw" method="post">
+    <button class="secondary" type="button" onclick="document.querySelector('#confirm-dialog').close()">Keep request</button>
+    <button id="confirm-withdraw" class="danger">Yes, withdraw</button>
+  </form>
+</dialog>

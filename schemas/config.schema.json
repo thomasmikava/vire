@@ -1,0 +1,238 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Vire config",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "type": "integer",
+      "const": 1
+    },
+    "base": {
+      "type": "string"
+    },
+    "visiblePaths": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "captureImage": {
+      "type": "string"
+    },
+    "checkout": {
+      "$ref": "#/$defs/Command"
+    },
+    "start": {
+      "$ref": "#/$defs/Command"
+    },
+    "stop": {
+      "$ref": "#/$defs/Command"
+    },
+    "prepare": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Command"
+      }
+    },
+    "ready": {
+      "type": "string"
+    },
+    "port": {
+      "type": "integer"
+    },
+    "roles": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Role"
+      }
+    },
+    "viewports": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Viewport"
+      }
+    },
+    "locales": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "masks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "redact": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "passEnv": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sweep": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Scenario"
+      }
+    },
+    "clock": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "version",
+    "visiblePaths"
+  ],
+  "$defs": {
+    "Command": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "os": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "Role": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "login": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        },
+        "create": {
+          "$ref": "#/$defs/Command"
+        },
+        "requires2fa": {
+          "type": "boolean"
+        },
+        "twoFactor": {
+          "type": "string"
+        }
+      }
+    },
+    "Scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "web",
+            "http",
+            "command",
+            "file"
+          ]
+        },
+        "route": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "viewport": {
+          "type": "string"
+        },
+        "locale": {
+          "type": "string"
+        },
+        "writes": {
+          "type": "boolean"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        },
+        "method": {
+          "type": "string"
+        },
+        "body": {},
+        "command": {
+          "$ref": "#/$defs/Command"
+        },
+        "file": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "kind"
+      ]
+    },
+    "Step": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "env": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "Viewport": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "width": {
+          "type": "integer"
+        },
+        "height": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ]
+    }
+  }
+}

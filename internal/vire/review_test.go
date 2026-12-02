@@ -1,0 +1,190 @@
+package vire
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func testRepo(t *testing.T) repository {
+	t.Helper()
+	root := t.TempDir()
+	r := repository{root: root, checkout: root}
+	for _, args := range [][]string{{"init", "-b", "main"}, {"config", "user.name", "Vire Test"}, {"config", "user.email", "test@example.invalid"}, {"config", "commit.gpgsign", "false"}, {"config", "core.hooksPath", os.DevNull}} {
+		gitTest(t, r, args...)
+	}
+	writeTest(t, root, ".git/info/exclude", "/.vire/reviews/\n")
+	return r
+}
+func gitTest(t *testing.T, r repository, args ...string) string {
+	t.Helper()
+	out, err := r.git(args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return trimLine(out)
+}
+func writeTest(t *testing.T, root, path, text string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, path)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, path), []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+func snapshot(t *testing.T, r repository, branch, base string) (Commits, []Hunk) {
+	t.Helper()
+	c, err := r.commits(branch, base, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := r.hunks(c, []string{"views/**"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c, h
+}
+func commitTest(t *testing.T, r repository, message string) {
+	t.Helper()
+	gitTest(t, r, "add", ".")
+	gitTest(t, r, "commit", "-m", message)
+}
+
+func TestFingerprintAndFeedbackSurviveCommitAndRebase(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("requires Git")
+	}
+	r := testRepo(t)
+	content := "one\ntwo\nthree\nfour\nfive\nsix\nseven\n"
+	writeTest(t, r.root, "views/a.txt", content)
+	commitTest(t, r, "base")
+	gitTest(t, r, "switch", "-c", "feature")
+	writeTest(t, r.root, "views/a.txt", strings.Replace(content, "seven", "final label", 1))
+	commitTest(t, r, "visible change")
+	c, h := snapshot(t, r, "feature", "main")
+	if len(h) != 1 || !h[0].UserVisible {
+		t.Fatalf("expected one visible hunk, got %#v", h)
+	}
+	st := newStore(r, "feature")
+	card := Card{ID: "label", Kind: "behavior", Title: "Final label is clearer", Role: "reader", Surface: "form",
+		Trigger: "the form opens", Before: "Seven", After: "Final label", Hunks: []string{h[0].ID}, Status: "inferred"}
+	saved, err := st.update(func(review *Review) error {
+		syncReview(review, c, h, nil, nil, false)
+		return applyRecord(review, Input{Cards: []Card{card}}, h, "author")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	feedback := Feedback{Card: card.ID, Revision: saved.Cards[0].Revision, Action: "approve"}
+	if err := addFeedback(st, &feedback); err != nil {
+		t.Fatal(err)
+	}
+	writeTest(t, r.root, "readme.txt", "extra change\n")
+	commitTest(t, r, "unrelated new commit")
+	next, updated := snapshot(t, r, "feature", "main")
+	saved, err = st.update(func(review *Review) error { syncReview(review, next, updated, nil, nil, false); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Cards[0].Revision != 1 || saved.Cards[0].Round != 1 || len(saved.Feedback) != 1 {
+		t.Fatalf("card was changed: %#v", saved)
+	}
+	gitTest(t, r, "switch", "main")
+	writeTest(t, r.root, "views/a.txt", "intro\n"+content)
+	commitTest(t, r, "advance the base")
+	gitTest(t, r, "switch", "feature")
+	gitTest(t, r, "rebase", "main")
+	latest, rebased := snapshot(t, r, "feature", "main")
+	saved, err = st.update(func(review *Review) error {
+		review.AllCapture = false
+		syncReview(review, latest, rebased, nil, nil, true)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.AllCapture || saved.Cards[0].Revision != 1 || saved.Cards[0].Fingerprint == "" || saved.Feedback[0].ID != feedback.ID {
+		t.Fatalf("rebase did not preserve the card and feedback: %#v", saved)
+	}
+	writeTest(t, r.root, "views/a.txt", "intro\n"+content)
+	commitTest(t, r, "remove the change")
+	last, remaining := snapshot(t, r, "feature", "main")
+	saved, err = st.update(func(review *Review) error { syncReview(review, last, remaining, nil, nil, false); return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Cards[0].Change != "removed" || len(saved.Feedback) != 1 {
+		t.Fatalf("removed card lost history: %#v", saved)
+	}
+}
+
+func TestHunkFingerprintIgnoresLineNumbersWhitespaceAndCRLF(t *testing.T) {
+	old := makeHunk(map[string]int{}, gitPath{"M", "views/a", ""}, "@@ -3 +3 @@\n-old label\n+new label\n", nil, false)
+	moved := makeHunk(map[string]int{}, gitPath{"M", "views/a", ""}, "@@ -12 +22 @@\r\n-  old label \r\n+new\tlabel\r\n", nil, false)
+	if old.ID != moved.ID || old.Fingerprint != moved.Fingerprint {
+		t.Fatalf("fingerprint changed: %s vs %s", old.ID, moved.ID)
+	}
+}
+
+func TestIndependentOmissionStaysVisibleAfterRecordingIt(t *testing.T) {
+	h := []Hunk{{ID: "one", Fingerprint: "first", Path: "views/page", UserVisible: true}, {ID: "two", Fingerprint: "second", Path: "views/help", UserVisible: true}}
+	r := Review{Round: 1}
+	first := Card{ID: "one", Key: "first", Kind: "behavior", Title: "First change", Role: "member", Surface: "page", Trigger: "opens", Before: "A", After: "B", Hunks: []string{"one"}}
+	if err := applyRecord(&r, Input{Cards: []Card{first}}, h, "author"); err != nil {
+		t.Fatal(err)
+	}
+	findings := []Finding{{Key: "first", Surface: "page", Title: "First change", Hunks: []string{"one"}},
+		{Key: "second", Surface: "help", Title: "Help changed", Hunks: []string{"two"}}}
+	if err := applyRecord(&r, Input{Independent: findings, IndependentHunks: []string{"one", "two"}}, h, "review"); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.Undeclared) != 1 || r.Undeclared[0].Key != "second" {
+		t.Fatalf("wrong undeclared changes: %#v", r.Undeclared)
+	}
+	second := first
+	second.ID, second.Key, second.Surface, second.Title, second.Hunks = "two", "second", "help", "Help changed", []string{"two"}
+	if err := applyRecord(&r, Input{Cards: []Card{second}}, h, "review"); err != nil {
+		t.Fatal(err)
+	}
+	if len(missingCoverage(r, h)) != 0 || len(r.Undeclared) != 1 {
+		t.Fatal("the missing card should cover the change while preserving the original flag")
+	}
+}
+
+func TestScenarioSelectionKeepsUnchangedCardEvidence(t *testing.T) {
+	r := Review{Commits: Commits{Head: "current", MergeBase: "base"}, CaptureDirty: []string{"edited"},
+		Evidence: []Evidence{{Scenario: "kept", Head: "prior", Base: "base"}, {Scenario: "edited", Head: "prior", Base: "base"}, {Scenario: "sweep", Head: "prior", Base: "base"}}}
+	s := []Scenario{{ID: "kept"}, {ID: "edited"}, {ID: "sweep"}}
+	got := selectScenarios(r, s, Config{Sweep: []Scenario{{ID: "sweep"}}})
+	if !slices.EqualFunc(got, []Scenario{{ID: "edited"}, {ID: "sweep"}}, func(a, b Scenario) bool { return a.ID == b.ID }) {
+		t.Fatalf("wrong capture selection: %#v", got)
+	}
+}
+
+func TestWorkingDraftFingerprintsMatchAfterCommit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("requires Git")
+	}
+	r := testRepo(t)
+	writeTest(t, r.root, "README", "initial\n")
+	commitTest(t, r, "base")
+	gitTest(t, r, "switch", "-c", "feature")
+	writeTest(t, r.root, "views/new.txt", "new label\n")
+	c, err := r.commits("feature", "main", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	working, err := r.hunks(c, []string{"views/**"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitTest(t, r, "add screen")
+	_, committed := snapshot(t, r, "feature", "main")
+	if len(working) != 2 || !slices.EqualFunc(working, committed, func(a, b Hunk) bool { return a.ID == b.ID }) {
+		t.Fatalf("working cards would not carry to a commit: %#v vs %#v", working, committed)
+	}
+}

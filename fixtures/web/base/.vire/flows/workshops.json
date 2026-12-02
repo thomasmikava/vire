@@ -1,0 +1,18 @@
+{
+  "id":"workshops","title":"Workshops",
+  "nodes":[
+    {"id":"sign-in","title":"Sign in","kind":"page","roles":["member"]},
+    {"id":"requests","title":"My requests","kind":"page","roles":["member"]},
+    {"id":"request-detail","title":"Request details","kind":"page","roles":["member"]},
+    {"id":"requests-api","title":"Workshop requests API","kind":"endpoint","roles":["member"]},
+    {"id":"help","title":"Help","kind":"page"},
+    {"id":"venues","title":"Workshop rooms","kind":"page"}
+  ],
+  "edges":[
+    {"from":"sign-in","to":"requests","trigger":"Sign in"},
+    {"from":"requests","to":"request-detail","trigger":"Open a request"},
+    {"from":"request-detail","to":"requests-api","trigger":"Load request information"},
+    {"from":"requests","to":"help","trigger":"Open help"},
+    {"from":"help","to":"venues","trigger":"Find a room"}
+  ]
+}

@@ -1,0 +1,5 @@
+/bin/
+/.proof/
+.DS_Store
+.vire/reviews/
+.vire/config.local.json

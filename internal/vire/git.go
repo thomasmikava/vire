@@ -1,0 +1,267 @@
+package vire
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+)
+
+type repository struct{ root, checkout string }
+
+func openRepo(cwd string) (repository, error) {
+	temp := repository{root: cwd}
+	path, err := temp.git("rev-parse", "--show-toplevel")
+	if err != nil {
+		return repository{}, err
+	}
+	temp.checkout = trimLine(path)
+	worktrees, err := temp.git("worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return repository{}, err
+	}
+	first, _, _ := strings.Cut(string(worktrees), "\x00")
+	if root, ok := strings.CutPrefix(first, "worktree "); ok {
+		temp.root = root
+	}
+	return temp, nil
+}
+
+func trimLine(s []byte) string { return strings.TrimSuffix(strings.TrimSuffix(string(s), "\n"), "\r") }
+
+func (r repository) git(args ...string) ([]byte, error) { return r.gitAt(r.root, args...) }
+
+func (r repository) gitAt(dir string, args ...string) ([]byte, error) {
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("git %s: %w %s", args[0], err, strings.TrimSpace(stderr.String()))
+	}
+	return out, nil
+}
+
+func (r repository) resolve(ref string) (string, error) {
+	value, err := r.git("rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	return trimLine(value), err
+}
+
+func (r repository) branch(ref string) (string, error) {
+	if ref != "" {
+		return strings.TrimPrefix(ref, "refs/heads/"), nil
+	}
+	value, err := r.gitAt(r.checkout, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil {
+		return "", errors.New("use --branch when the checkout has no current branch")
+	}
+	return trimLine(value), nil
+}
+
+func (r repository) commits(branch, base string, working bool) (Commits, error) {
+	c := Commits{BaseRef: base}
+	if c.BaseRef == "" {
+		for _, candidate := range []string{"main", "master"} {
+			if _, err := r.resolve(candidate); err == nil {
+				c.BaseRef = candidate
+				break
+			}
+		}
+	}
+	if c.BaseRef == "" {
+		return c, errors.New("specify --base or set base in .vire/config.json")
+	}
+	var err error
+	c.Base, err = r.resolve(c.BaseRef)
+	if err != nil {
+		return c, err
+	}
+	ref := branch
+	if working {
+		ref = "HEAD"
+		r.root = r.checkout
+	}
+	c.Head, err = r.resolve(ref)
+	if err != nil {
+		return c, err
+	}
+	out, err := r.git("merge-base", c.Base, c.Head)
+	c.MergeBase = trimLine(out)
+	return c, err
+}
+
+type Hunk struct {
+	ID          string `json:"id"`
+	Fingerprint string `json:"fingerprint"`
+	Path        string `json:"path"`
+	OldPath     string `json:"oldPath,omitempty"`
+	Patch       string `json:"patch"`
+	UserVisible bool   `json:"userVisible"`
+}
+
+type gitPath struct{ change, current, previous string }
+
+func (r repository) hunks(c Commits, patterns []string, working bool) ([]Hunk, error) {
+	args := []string{"-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", "--diff-algorithm=myers"}
+	refs := []string{c.MergeBase, c.Head}
+	if working {
+		refs = refs[:1]
+		r.root = r.checkout
+	}
+	listArgs := append(slices.Clone(args), "--name-status", "-z")
+	names, err := r.git(append(listArgs, refs...)...)
+	if err != nil {
+		return nil, err
+	}
+	var paths []gitPath
+	fields := strings.Split(strings.TrimSuffix(string(names), "\x00"), "\x00")
+	for i := 0; i+1 < len(fields); {
+		path := gitPath{change: fields[i], current: fields[i+1]}
+		i += 2
+		if strings.HasPrefix(path.change, "R") || strings.HasPrefix(path.change, "C") {
+			if i >= len(fields) {
+				return nil, errors.New("incomplete Git rename record")
+			}
+			path.previous, path.current = path.current, fields[i]
+			i++
+		}
+		paths = append(paths, path)
+	}
+	out, err := r.git(append(append(args, "--patch", "--unified=0"), refs...)...)
+	if err != nil {
+		return nil, err
+	}
+	blocks := fileHeader.Split(string(out), -1)
+	if len(blocks)-1 != len(paths) {
+		return nil, errors.New("Git returned inconsistent name and patch data; retry the command")
+	}
+	var result []Hunk
+	count := map[string]int{}
+	for i, path := range paths {
+		block := "diff --git " + blocks[i+1]
+		starts := hunkHeader.FindAllStringIndex(block, -1)
+		headerEnd := len(block)
+		if len(starts) > 0 {
+			headerEnd = starts[0][0]
+		}
+		meta := block[:headerEnd]
+		if len(starts) == 0 || path.previous != "" || path.change == "A" || path.change == "D" || strings.Contains(meta, "old mode ") {
+			result = append(result, makeHunk(count, path, meta, patterns, true))
+		}
+		for next, span := range starts {
+			end := len(block)
+			if next+1 < len(starts) {
+				end = starts[next+1][0]
+			}
+			result = append(result, makeHunk(count, path, block[span[0]:end], patterns, false))
+		}
+	}
+	if working {
+		untracked, err := r.git("ls-files", "--others", "--exclude-standard", "-z")
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range strings.Split(strings.TrimSuffix(string(untracked), "\x00"), "\x00") {
+			if name == "" || !visiblePath(name, patterns) {
+				continue
+			}
+			path := filepath.Join(r.root, filepath.FromSlash(name))
+			info, err := os.Lstat(path)
+			if err != nil {
+				return nil, err
+			}
+			if !info.Mode().IsRegular() {
+				result = append(result, makeHunk(count, gitPath{"A", name, ""}, "Added "+info.Mode().String(), patterns, true))
+				continue
+			}
+			content, err := os.ReadFile(path)
+			if err != nil {
+				return nil, err
+			}
+			patch := "@@ new file @@\n+" + strings.ReplaceAll(strings.TrimSuffix(string(content), "\n"), "\n", "\n+")
+			result = append(result, makeHunk(count, gitPath{"A", name, ""}, "new file mode 100644\n", patterns, true))
+			if len(content) > 0 {
+				result = append(result, makeHunk(count, gitPath{"A", name, ""}, patch, patterns, false))
+			}
+		}
+	}
+	return result, nil
+}
+
+var fileHeader = regexp.MustCompile("(?m)^diff --git ")
+var hunkHeader = regexp.MustCompile("(?m)^@@ ")
+
+func makeHunk(occurrences map[string]int, path gitPath, patch string, patterns []string, meta bool) Hunk {
+	var content strings.Builder
+	content.WriteString(path.previous + "\x00" + path.current + "\x00")
+	lines := strings.Split(patch, "\n")
+	for _, line := range lines {
+		if meta {
+			if strings.Contains(line, " mode ") || strings.HasPrefix(line, "rename ") || strings.HasPrefix(line, "copy ") ||
+				strings.HasPrefix(line, "Binary files ") || strings.HasPrefix(line, "Added ") ||
+				(strings.Contains(patch, "Binary files ") && strings.HasPrefix(line, "index ")) {
+				content.WriteString(strings.TrimSpace(line) + "\n")
+			}
+		} else if strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-") {
+			content.WriteString(strings.Map(func(r rune) rune {
+				if unicode.IsSpace(r) {
+					return -1
+				}
+				return r
+			}, line) + "\n")
+		}
+	}
+	if meta {
+		content.WriteString(path.change[:1])
+	}
+	finger := digest([]byte(content.String()))
+	occurrences[finger]++
+	return Hunk{ID: fmt.Sprintf("%s.%d", finger[:24], occurrences[finger]), Fingerprint: finger, Path: path.current, OldPath: path.previous, Patch: patch, UserVisible: visiblePath(path.current, patterns) || visiblePath(path.previous, patterns)}
+}
+
+func visiblePath(name string, patterns []string) bool {
+	if name == "" {
+		return false
+	}
+	for _, pattern := range patterns {
+		if globMatch(pattern, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func globMatch(pattern, value string) bool {
+	parts := strings.Split(pattern, "/")
+	components := strings.Split(value, "/")
+	var match func([]string, []string) bool
+	match = func(p, v []string) bool {
+		if len(p) == 0 {
+			return len(v) == 0
+		}
+		if p[0] == "**" {
+			return match(p[1:], v) || len(v) > 0 && match(p, v[1:])
+		}
+		if len(v) == 0 {
+			return false
+		}
+		matched, _ := filepath.Match(p[0], v[0])
+		return matched && match(p[1:], v[1:])
+	}
+	return match(parts, components)
+}
+
+func digest(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}

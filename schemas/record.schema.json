@@ -1,0 +1,409 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Vire record",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "removed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "summary": {
+      "type": "string"
+    },
+    "summaryStatus": {
+      "type": "string"
+    },
+    "ticket": {
+      "$ref": "#/$defs/Ticket"
+    },
+    "cards": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Card"
+      }
+    },
+    "scenarios": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Scenario"
+      }
+    },
+    "independent": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Finding"
+      }
+    },
+    "independentHunks": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "independentMatches": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "dismissals": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Dismissal"
+      }
+    }
+  },
+  "$defs": {
+    "Card": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "behavior",
+            "decision",
+            "state",
+            "data",
+            "architecture",
+            "not-verified"
+          ]
+        },
+        "key": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "surface": {
+          "type": "string"
+        },
+        "trigger": {
+          "type": "string"
+        },
+        "before": {
+          "type": "string"
+        },
+        "after": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "verified",
+            "inferred",
+            "unverified"
+          ]
+        },
+        "claims": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Claim"
+          }
+        },
+        "label": {
+          "type": "string",
+          "enum": [
+            "from ticket",
+            "developer's decision",
+            "contradicts ticket"
+          ]
+        },
+        "case": {
+          "type": "string"
+        },
+        "choice": {
+          "type": "string"
+        },
+        "alternatives": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "checked": {
+          "type": "boolean"
+        },
+        "stored": {
+          "type": "string"
+        },
+        "migration": {
+          "type": "string"
+        },
+        "existing": {
+          "type": "string"
+        },
+        "deletion": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "hunks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "scenarios": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "priority": {
+          "type": "integer"
+        },
+        "fingerprint": {
+          "type": "string"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "round": {
+          "type": "integer"
+        },
+        "change": {
+          "type": "string",
+          "enum": [
+            "new",
+            "changed",
+            "removed",
+            "pending"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "title",
+        "status"
+      ]
+    },
+    "Claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "verified",
+            "inferred",
+            "unverified"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "text",
+        "status"
+      ]
+    },
+    "Command": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "os": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "Dismissal": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hunk": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hunk",
+        "reason"
+      ]
+    },
+    "Finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "surface": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "hunks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "key",
+        "title",
+        "hunks"
+      ]
+    },
+    "Scenario": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "web",
+            "http",
+            "command",
+            "file"
+          ]
+        },
+        "route": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "viewport": {
+          "type": "string"
+        },
+        "locale": {
+          "type": "string"
+        },
+        "writes": {
+          "type": "boolean"
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Step"
+          }
+        },
+        "method": {
+          "type": "string"
+        },
+        "body": {},
+        "command": {
+          "$ref": "#/$defs/Command"
+        },
+        "file": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "kind"
+      ]
+    },
+    "Step": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "env": {
+          "type": "string"
+        },
+        "optional": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "action"
+      ]
+    },
+    "Ticket": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "reference": {
+          "type": "string"
+        },
+        "searched": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "found": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "found"
+      ]
+    }
+  }
+}

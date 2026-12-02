@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "base": "main",
+  "visiblePaths": ["views/**", "app.mjs", "public/**"],
+  "start": {"args":["node","app.mjs"]},
+  "ready": "/health",
+  "prepare": [{"args":["node","seed.mjs"]}],
+  "roles": {
+    "member": {"login":[
+      {"action":"goto","target":"/sign-in"},
+      {"action":"click","target":"#sign-in"},
+      {"action":"wait","target":"#member-area"}
+    ]}
+  },
+  "viewports": {"desktop":{"width":1040,"height":700},"mobile":{"width":390,"height":780}},
+  "locales": ["en-US", "ar"],
+  "masks": ["[data-member-code]"],
+  "clock": "2025-01-15T12:00:00Z",
+  "sweep": [
+    {"id":"help-sweep","title":"Help page","kind":"web","route":"/help","viewport":"desktop"}
+  ]
+}
