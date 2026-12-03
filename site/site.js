@@ -1,5 +1,55 @@
 "use strict";
 
+function downloadOS({ userAgent, platform, maxTouchPoints, userAgentData }) {
+  const identity = `${userAgentData?.platform || ""} ${platform} ${userAgent}`;
+  if (userAgentData?.mobile || /\b(?:Android|iPhone|iPad|iPod|iOS|CrOS|Chrome OS)\b/i.test(identity)) return null;
+  if (/macOS|Macintosh|Mac OS X|MacIntel/i.test(identity)) return maxTouchPoints > 1 ? null : "macos";
+  if (/Windows|\bWin(?:32|64)\b/i.test(identity)) return "windows";
+  if (/Linux/i.test(identity)) return "linux";
+  return null;
+}
+
+async function downloadArchitecture(os, { userAgent, platform, userAgentData }) {
+  try {
+    const hints = await userAgentData?.getHighEntropyValues?.(["architecture", "bitness"]);
+    if (hints?.bitness === "32") return null;
+    if (hints?.bitness === "64") {
+      if (hints.architecture === "arm") return "arm64";
+      if (hints.architecture === "x86") return "x64";
+    }
+  } catch {
+    // The browser may withhold architecture hints.
+  }
+  // Safari can report Intel on an Apple silicon Mac. Trust only explicit
+  // architecture tokens here and leave ambiguous systems at OS level.
+  const identity = `${platform} ${userAgent}`;
+  if (/\b(?:aarch64|arm64)\b/i.test(identity)) return "arm64";
+  if (os === "linux" && /\b(?:x86_64|amd64)\b/i.test(identity) && !userAgentData) return "x64";
+  return null;
+}
+
+async function highlightDeviceDownload() {
+  const os = downloadOS(navigator);
+  const card = os && document.querySelector(`[data-download-os="${os}"]`);
+  if (!card) return;
+  card.toggleAttribute("data-matches-device", true);
+  card.parentElement.prepend(card);
+  const osName = card.querySelector("h3").textContent;
+  document.getElementById("download-hero").textContent = `Download for ${osName}`;
+  const badge = card.querySelector(".download-match");
+  badge.textContent = "Choose your processor";
+  badge.hidden = false;
+
+  const arch = await downloadArchitecture(os, navigator);
+  const download = arch && card.querySelector(`[data-download-arch="${arch}"]`);
+  if (!download) return;
+  badge.textContent = "For this device";
+  download.classList.add("primary");
+  download.setAttribute("aria-label", `Download for ${osName} · ${download.textContent} · matches this device`);
+}
+
+highlightDeviceDownload();
+
 const copyStatus = document.getElementById("copy-status");
 
 for (const button of document.querySelectorAll(".copy")) {

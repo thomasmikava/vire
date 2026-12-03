@@ -7,7 +7,7 @@
 - Keep project knowledge in the repository, its approved capture setup, and the agent's investigation. Support reviews of branches that were developed without Vire. Use the same skills for Codex and Claude Code and expose every workflow through the CLI for other agents. Use the same card coverage check in the Claude Code stop hook and in agents that run the check directly.
 - Prepare the review in the chat where the user asks for it. Use a separate agent for the independent check. After preparation, connect a separate session for questions and change requests from the page. Start that session on the first pending item and reuse it for later feedback. Allow background preparation when the user explicitly asks for it.
 - Build from one Go codebase with the review page embedded. Test macOS first and keep Windows and Linux builds possible. Target a review page load under two seconds and a typical capture under five minutes.
-- Publish macOS and Windows installers and Linux archives for x64 and ARM64 from version tags. Attach checksums to each GitHub Release and link GitHub Pages downloads to the latest release. Downloaded builds need Git for reviews. Screenshots also need Docker and the capture image for the installed version.
+- Publish macOS and Windows installers and Linux archives for x64 and ARM64 from version tags. Attach checksums to each GitHub Release and link GitHub Pages downloads to the latest release. Highlight the detected operating system and the download for its processor when the browser identifies it. Keep every download available. Downloaded builds need Git for reviews. Screenshots also need Docker and the capture image for the installed version.
 
 ## Repositories and saved reviews
 
