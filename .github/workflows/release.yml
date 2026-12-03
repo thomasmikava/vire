@@ -1,0 +1,130 @@
+name: Release Vire
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: darwin
+            runner: macos-15
+          - os: linux
+            runner: ubuntu-24.04
+          - os: windows
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.x'
+      - name: Install NSIS
+        if: matrix.os == 'windows'
+        run: sudo apt-get update && sudo apt-get install -y nsis
+      - name: Test Go code
+        if: matrix.os == 'darwin'
+        run: go test ./...
+      - name: Build packages
+        env:
+          PACKAGE_OS: ${{ matrix.os }}
+        run: python3 scripts/package-release.py --os "$PACKAGE_OS" --tag "$GITHUB_REF_NAME" --out dist
+      - name: Check macOS package
+        if: matrix.os == 'darwin'
+        run: |
+          case "$(uname -m)" in
+            arm64) package=Vire-macOS-Apple-Silicon.pkg ;;
+            x86_64) package=Vire-macOS-Intel.pkg ;;
+          esac
+          pkgutil --expand-full "dist/$package" "$RUNNER_TEMP/vire-package"
+          binary=$(find "$RUNNER_TEMP/vire-package" -type f -path '*/usr/local/bin/vire')
+          codesign --verify "$binary"
+          test "$("$binary" --version)" = "Vire $GITHUB_REF_NAME"
+      - name: Check Linux archive
+        if: matrix.os == 'linux'
+        run: |
+          tar -xzf dist/Vire-Linux-x64.tar.gz -C "$RUNNER_TEMP"
+          test "$("$RUNNER_TEMP/vire" --version)" = "Vire $GITHUB_REF_NAME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vire-${{ matrix.os }}
+          path: dist/*
+          if-no-files-found: error
+
+  windows-install:
+    name: Check Windows installer
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: vire-windows
+          path: dist
+      - name: Install, upgrade and uninstall Vire
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $directory = Join-Path $env:LOCALAPPDATA 'Programs\Vire'
+          $original = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $wrong = Start-Process (Resolve-Path 'dist/Vire-Windows-ARM64-Setup.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($wrong.ExitCode -eq 0 -or (Test-Path $directory)) { throw 'The ARM64 installer accepted an x64 PC.' }
+          for ($cycle = 0; $cycle -lt 2; $cycle++) {
+            $install = Start-Process (Resolve-Path 'dist/Vire-Windows-x64-Setup.exe') -ArgumentList '/S' -Wait -PassThru
+            if ($install.ExitCode -ne 0) { throw "Installer exit code $($install.ExitCode)" }
+            $version = & "$directory\vire.exe" --version
+            if ($version -ne "Vire $env:GITHUB_REF_NAME") { throw "Unexpected version $version" }
+            $paths = [Environment]::GetEnvironmentVariable('Path', 'User').Split(';')
+            if (@($paths | Where-Object { $_ -eq $directory }).Count -ne 1) { throw 'Vire was not added to PATH exactly once.' }
+          }
+          $uninstall = Start-Process "$directory\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
+          if ($uninstall.ExitCode -ne 0 -or (Test-Path "$directory\vire.exe")) { throw 'Uninstall failed.' }
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -ne $original) { throw 'Uninstall altered the original PATH.' }
+
+  publish:
+    needs: [package, windows-install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: vire-*
+          merge-multiple: true
+          path: dist
+      - name: Verify and publish the downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          for name in Vire-macOS-{Apple-Silicon,Intel}.pkg Vire-Linux-{x64,ARM64}.tar.gz Vire-Windows-{x64,ARM64}-Setup.exe; do
+            test -s "$name"
+          done
+          sha256sum Vire-* > SHA256SUMS
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          Download the package for your operating system and processor. [Installation instructions](https://thomasmikava.github.io/vire/#download) are on the Vire site.
+
+          On macOS, the packages are unsigned and the binaries are ad-hoc signed. The Windows installers are unsigned. The SHA256SUMS file lists the checksum for each download.
+
+          After installing, run \`vire --version\` to check the installation. Then run \`vire init\` in your project and ask your agent to review a branch with Vire.
+
+          For screenshots, start Docker and run this command to build the capture image for this version.
+
+          \`\`\`sh
+          docker build -t vire-capture:dev "https://github.com/$GITHUB_REPOSITORY.git#$GITHUB_REF_NAME"
+          \`\`\`
+          EOF
+          gh release create "$GITHUB_REF_NAME" Vire-* SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "Vire $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md" --latest

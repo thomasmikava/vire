@@ -21,6 +21,7 @@
     <a class="wordmark" href="./" aria-label="Vire home"><img src="assets/vire.svg" width="31" height="31" alt="">Vire</a>
     <nav aria-label="Main">
       <a href="#example">Example</a>
+      <a href="#download">Download</a>
       <a class="nav-start" href="#get-started">Get started</a>
     </nav>
   </header>
@@ -31,7 +32,8 @@
         <h1 id="headline">Review what a PR <em>changes for users.</em></h1>
         <p>Follow the changed flow and see which risks need a decision.</p>
         <div class="hero-actions">
-          <a class="button primary" href="#example">Explore a sample review</a>
+          <a class="button primary" href="#download">Download Vire</a>
+          <a class="button" href="#example">Explore a sample review</a>
         </div>
       </div>
     </section>
@@ -94,17 +96,47 @@
       </div>
     </section>
 
+    <section class="download wrap" id="download" aria-labelledby="download-title">
+      <div class="section-intro">
+        <h2 id="download-title">Download Vire</h2>
+        <p>Pick your operating system and processor. You’ll need Git and an AI agent.</p>
+      </div>
+      <div class="setup-grid download-grid">
+        <article class="setup-step">
+          <h3>macOS</h3>
+          <p>Open the installer, then run <code>vire --version</code> in Terminal.</p>
+          <div class="download-options">
+            <a class="button" href="https://github.com/thomasmikava/vire/releases/latest/download/Vire-macOS-Apple-Silicon.pkg">Apple silicon</a>
+            <a class="button" href="https://github.com/thomasmikava/vire/releases/latest/download/Vire-macOS-Intel.pkg">Intel</a>
+          </div>
+        </article>
+        <article class="setup-step">
+          <h3>Windows</h3>
+          <p>Run the installer. Open a new terminal and run <code>vire --version</code>.</p>
+          <div class="download-options">
+            <a class="button" href="https://github.com/thomasmikava/vire/releases/latest/download/Vire-Windows-x64-Setup.exe">Intel or AMD</a>
+            <a class="button" href="https://github.com/thomasmikava/vire/releases/latest/download/Vire-Windows-ARM64-Setup.exe">ARM64</a>
+          </div>
+        </article>
+        <article class="setup-step">
+          <h3>Linux</h3>
+          <p>Extract the archive and move <code>vire</code> to a directory on your <code>PATH</code>.</p>
+          <div class="download-options">
+            <a class="button" href="https://github.com/thomasmikava/vire/releases/latest/download/Vire-Linux-x64.tar.gz">Intel or AMD</a>
+            <a class="button" href="https://github.com/thomasmikava/vire/releases/latest/download/Vire-Linux-ARM64.tar.gz">ARM64</a>
+          </div>
+        </article>
+      </div>
+      <p class="setup-extra">The installers are unsigned. macOS and Windows may ask you to confirm before opening them.</p>
+      <p class="download-details"><a href="https://github.com/thomasmikava/vire/releases/latest">Latest release and checksums</a> <a href="https://github.com/thomasmikava/vire/releases">All releases</a></p>
+    </section>
+
     <section class="setup wrap" id="get-started" aria-labelledby="setup-title">
       <div class="section-intro">
         <h2 id="setup-title">Review your next pull request.</h2>
         <p>Vire runs on your machine. Your agent reads the diff and writes the review. Vire captures evidence and opens the page.</p>
       </div>
       <div class="setup-grid">
-        <article class="setup-step">
-          <h3>Install Vire</h3>
-          <p>From a Vire checkout with Go and Git installed, build the CLI.</p>
-          <div class="command"><code>go install ./cmd/vire</code><button type="button" class="copy" aria-label="Copy install command">Copy</button></div>
-        </article>
         <article class="setup-step">
           <h3>Add the skills</h3>
           <p>Create <code>.agents/</code> for Codex or <code>.claude/</code> for Claude Code in the project you want to review, then install the skills.</p>
@@ -116,8 +148,7 @@
           <div class="command"><code>Review this branch with Vire.</code><button type="button" class="copy" aria-label="Copy review prompt">Copy</button></div>
         </article>
       </div>
-      <p class="setup-extra">For web screenshots, build the capture image with Docker running from the Vire checkout.</p>
-      <div class="command capture-command"><code>docker build -t vire-capture:dev .</code><button type="button" class="copy" aria-label="Copy screenshot setup command">Copy</button></div>
+      <p class="setup-extra">For web screenshots, start Docker and follow the capture setup in the <a href="https://github.com/thomasmikava/vire/releases/latest">latest release</a>.</p>
       <p class="sr-only" id="copy-status" role="status"></p>
     </section>
   </main>

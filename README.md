@@ -6,13 +6,15 @@ Vire turns a Git branch into a local review with before-and-after screenshots, u
 
 ## Start a review
 
-1. With Go and Git installed, run `go install ./cmd/vire` from the Vire checkout. Make sure Go’s bin directory is on your `PATH`.
+1. [Download Vire](https://thomasmikava.github.io/vire/#download) for macOS, Windows, or Linux, and make sure Git is installed. Run `vire --version` in a new terminal to check the installation.
 2. In your project, create `.agents/` for Codex or `.claude/` for Claude Code if needed, then run `vire init`.
 3. Open an AI chat in your project and ask **“Review branch feature/checkout with Vire.”** Your agent shares a review where you can compare changes, ask questions, and request fixes.
 
 In **Changed files**, select a line to read its discussion, draft a comment, or ask AI. Use **Comments** to jump to a thread. **Review N drafts** opens the preview where you can link the PR, check the posting account, and send selected comments together. Draft locally before the PR exists or while the agent is disconnected.
 
-For screenshots, run `docker build -t vire-capture:dev .` from the Vire checkout with Docker running.
+For screenshots, start Docker and use the command in the [release notes](https://github.com/thomasmikava/vire/releases/latest) to build the capture image for your Vire version. From a source checkout, run `docker build -t vire-capture:dev .`.
+
+To build the CLI from source, install Go and run `go install ./cmd/vire` from a Vire checkout. Make sure Go’s bin directory is on your `PATH`.
 
 [Setup guide](internal/vire/skills/vire-setup/SKILL.md) · [Fixture walkthrough](fixtures/PROOF.md)
 
@@ -21,3 +23,7 @@ For screenshots, run `docker build -t vire-capture:dev .` from the Vire checkout
 The static site in [`site/`](site/index.html) uses screenshots from the synthetic workshop fixture and shares its interactive diagram with the review app. Preview it locally with `python3 -m http.server --directory site`.
 
 The [Pages workflow](.github/workflows/pages.yml) publishes only `site/` when it changes on `main`. Set the repository’s Pages source to **GitHub Actions** when enabling the site.
+
+## Releases
+
+Push a version tag such as `v0.1.0` from `main`. The [release workflow](.github/workflows/release.yml) packages Apple silicon and Intel Macs, x64 and ARM64 Windows PCs, and x64 and ARM64 Linux. It publishes the packages and `SHA256SUMS` after the checks pass. The landing page uses GitHub’s latest-release links, which depend on the download filenames staying the same across releases.

@@ -639,6 +639,21 @@ func postPageStop(ctx context.Context, address string) error {
 	return nil
 }
 
+func (h reviewHub) stopPage(ctx context.Context) error {
+	key, err := h.readKey()
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	address := "http://" + reviewHost + "/" + key + "/"
+	if pageVersionAt(ctx, address) == "" {
+		return nil
+	}
+	return postPageStop(ctx, address)
+}
+
 func stopLegacyReview(s store) error {
 	path := filepath.Join(s.dir, "page.address")
 	data, err := os.ReadFile(path)

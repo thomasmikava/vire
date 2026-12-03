@@ -55,6 +55,8 @@ type cliOptions struct {
 
 type coverageError struct{ count int }
 
+var version = "dev"
+
 func (e coverageError) Error() string {
 	return fmt.Sprintf("%d user-visible diff entries need a card or a reason why they have no user impact", e.count)
 }
@@ -82,6 +84,21 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	}
 	command, args := args[0], args[1:]
 	switch command {
+	case "--version", "version":
+		if len(args) != 0 {
+			return errors.New("version takes no arguments")
+		}
+		_, err := fmt.Fprintln(out, "Vire", version)
+		return err
+	case "_stop-page":
+		if len(args) != 0 {
+			return errors.New("invalid stop arguments")
+		}
+		hub, err := localReviewHub()
+		if err != nil {
+			return err
+		}
+		return hub.stopPage(ctx)
 	case "_worker":
 		return runWorker(ctx, in, out)
 	case "_serve":
