@@ -198,6 +198,62 @@ func TestScenarioSelectionKeepsUnchangedCardEvidence(t *testing.T) {
 	}
 }
 
+func TestNewCommitInvalidatesSharedCaptureAndKeepsFeedback(t *testing.T) {
+	st := store{dir: t.TempDir(), branch: "feature"}
+	start := Review{
+		Round: 1, Commits: Commits{MergeBase: "base", Head: "prior"},
+		Cards: []Card{
+			{ID: "changed", Status: "verified", Hunks: []string{"old"}, Scenarios: []string{"shared"}},
+			{ID: "unchanged", Status: "verified", Revision: 1, Hunks: []string{"same"}, Evidence: []string{"capture:shared"},
+				Claims: []Claim{{Status: "verified", Evidence: []string{"capture:shared"}}, {Status: "verified", Evidence: []string{"capture:separate"}}}},
+		},
+		Evidence: []Evidence{
+			{ID: "capture:shared", Scenario: "shared", Status: "verified", Shots: []Shot{{After: "images/old.png"}}},
+			{ID: "capture:separate", Scenario: "separate", Status: "verified"},
+		},
+		Feedback: []Feedback{{Card: "unchanged", Revision: 1, Action: "approve"}},
+	}
+	if _, err := st.update(func(r *Review) error {
+		start.SchemaVersion, start.Branch = r.SchemaVersion, r.Branch
+		*r = start
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := st.update(func(r *Review) error {
+		syncReview(r, Commits{MergeBase: "base", Head: "current"}, []Hunk{{ID: "same"}}, nil, nil, false)
+		if verified(r, []string{"capture:shared"}) {
+			t.Error("record validation accepted a stale capture during the update")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := r.Cards[1]
+	if r.AllCapture || card.Status != "inferred" || card.Claims[0].Status != "inferred" || card.Claims[1].Status != "verified" ||
+		r.Evidence[0].Status != "unverified" || r.Evidence[0].Problem == "" || len(r.Evidence[0].Shots) != 1 {
+		t.Fatalf("shared evidence and dependent claims were not selectively invalidated: %+v %+v", card, r.Evidence)
+	}
+	if card.Revision != 1 || len(r.Feedback) != 1 || r.Feedback[0].Revision != card.Revision {
+		t.Fatalf("evidence invalidation discarded existing feedback: %+v", r.Feedback)
+	}
+
+	// Older reviews may already have the dirty scenario on disk alongside a
+	// verified badge. The first read should present the corrected status.
+	start.CaptureDirty = []string{"shared"}
+	if err := writeJSON(filepath.Join(st.dir, "review.json"), start); err != nil {
+		t.Fatal(err)
+	}
+	r, err = st.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Cards[1].Status != "inferred" || r.Evidence[0].Status != "unverified" || !verified(&r, []string{"capture:separate"}) {
+		t.Fatalf("old review still displayed stale evidence as verified: %+v", r)
+	}
+}
+
 func TestWorkingDraftFingerprintsMatchAfterCommit(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("requires Git")

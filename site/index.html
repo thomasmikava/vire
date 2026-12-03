@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111211">
-  <meta name="description" content="Review pull requests from the user’s point of view. Compare real before-and-after screens, follow what users can do, and spot risks before you approve.">
+  <meta name="description" content="Review what a pull request changes for users. Start in a local AI chat with tools such as Codex, Claude Code, or OpenCode. Vire keeps reviews and screenshots on your computer.">
   <meta property="og:title" content="Vire — Pull request review from the user’s point of view">
   <meta property="og:description" content="See what a pull request changes for users before you approve it.">
   <title>Vire — Pull request review from the user’s point of view</title>
@@ -34,6 +34,17 @@
         <div class="hero-actions">
           <a class="button primary" id="download-hero" href="#download">Download Vire</a>
           <a class="button" href="#example">Explore a sample review</a>
+        </div>
+      </div>
+      <div class="hero-details">
+        <div class="hero-detail">
+          <h2>Start in your AI chat</h2>
+          <p>Vire works with any AI tool that can read skills and run commands in your project, such as <strong>Codex, Claude Code, or OpenCode</strong>. Open a local chat with your existing account or subscription and ask your agent to review a branch or pull request with Vire.</p>
+        </div>
+        <div class="hero-detail">
+          <h2>Vire runs on your computer</h2>
+          <p><strong>No Vire cloud service.</strong> The review page, screenshots, and feedback stay on your machine.</p>
+          <a class="detail-link" href="#data-handling">See how data is handled</a>
         </div>
       </div>
     </section>
@@ -96,10 +107,30 @@
       </div>
     </section>
 
+    <section class="data-handling wrap" id="data-handling" aria-labelledby="data-title">
+      <div class="section-intro">
+        <h2 id="data-title">Where your data goes</h2>
+      </div>
+      <dl class="data-details">
+        <div>
+          <dt>On your computer</dt>
+          <dd>Vire reads changes from your local Git checkout. It opens the review in your browser on localhost and saves its files on disk. Vire requires no account or model API key.</dd>
+        </div>
+        <div>
+          <dt>Through your AI provider</dt>
+          <dd>You start the review in a chat on your computer. Your agent calls Vire locally and handles the AI work using your existing account. Your provider’s data settings and your company’s AI policies still apply to the code or context the agent sends.</dd>
+        </div>
+        <div>
+          <dt>Outside connections</dt>
+          <dd>Web capture blocks outside connections by default. You choose whether to share a review export or publish draft PR comments.</dd>
+        </div>
+      </dl>
+    </section>
+
     <section class="download wrap" id="download" aria-labelledby="download-title">
       <div class="section-intro">
         <h2 id="download-title">Download Vire</h2>
-        <p>Pick your operating system and processor. You’ll need Git and an AI agent.</p>
+        <p>Pick your operating system and processor. You’ll need Git and a local AI tool such as Codex, Claude Code, or OpenCode.</p>
       </div>
       <div class="setup-grid download-grid">
         <article class="setup-step" data-download-os="macos">
@@ -134,17 +165,16 @@
     <section class="setup wrap" id="get-started" aria-labelledby="setup-title">
       <div class="section-intro">
         <h2 id="setup-title">Review your next pull request.</h2>
-        <p>Vire runs on your machine. Your agent reads the diff and writes the review. Vire captures evidence and opens the page.</p>
       </div>
       <div class="setup-grid">
         <article class="setup-step">
           <h3>Add the skills</h3>
-          <p>Create <code>.agents/</code> for Codex or <code>.claude/</code> for Claude Code in the project you want to review, then install the skills.</p>
+          <p>Create <code>.agents/</code> at your project root (or <code>.claude/</code> for Claude Code), then install the skills. Your agent can also read the installed <code>vire-review/SKILL.md</code> directly.</p>
           <div class="command"><code>vire init</code><button type="button" class="copy" aria-label="Copy setup command">Copy</button></div>
         </article>
         <article class="setup-step">
           <h3>Ask for a review</h3>
-          <p>Open your agent in the project. Ask it to review the branch or your uncommitted changes.</p>
+          <p>Open a local chat in the project and paste the prompt. You can also ask to review uncommitted changes.</p>
           <div class="command"><code>Review &lt;branch-name&gt; branch with Vire.</code><button type="button" class="copy" aria-label="Copy review prompt">Copy</button></div>
         </article>
       </div>

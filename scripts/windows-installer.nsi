@@ -3,6 +3,8 @@ Unicode true
 !include "x64.nsh"
 
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Vire"
+; NSIS runs as a 32-bit process. Use native PowerShell to read the installed process's executable path.
+!define POWERSHELL "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
 Name "Vire ${VERSION}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Vire"
@@ -30,9 +32,11 @@ FunctionEnd
 
 Section "Vire"
   SetRegView 64
-  SetOutPath "$INSTDIR"
   ${If} ${FileExists} "$INSTDIR\vire.exe"
-    nsExec::ExecToLog '"$INSTDIR\vire.exe" _stop-page'
+    InitPluginsDir
+    SetOutPath "$PLUGINSDIR"
+    File "windows-path.ps1"
+    nsExec::ExecToLog '"${POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\windows-path.ps1" -Action Stop -Directory "$INSTDIR"'
     Pop $0
     ${If} $0 S!= "0"
       MessageBox MB_ICONSTOP "Vire could not close its review server. See the installation log." /SD IDOK
@@ -40,17 +44,24 @@ Section "Vire"
       Abort
     ${EndIf}
   ${EndIf}
+  SetOutPath "$INSTDIR"
+  ClearErrors
   File "${PAYLOAD}/vire.exe"
+  ${If} ${Errors}
+    MessageBox MB_ICONSTOP "Vire could not replace the installed executable. Close Vire and try again." /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
   File "${PAYLOAD}/THIRD-PARTY-NOTICES.txt"
   File "windows-path.ps1"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "Vire"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '$"$INSTDIR\Uninstall.exe$"'
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-  nsExec::ExecToLog '"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\windows-path.ps1" -Action Add -Directory "$INSTDIR"'
+  nsExec::ExecToLog '"${POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\windows-path.ps1" -Action Add -Directory "$INSTDIR"'
   Pop $0
   ${If} $0 S!= "0"
     MessageBox MB_ICONSTOP "Vire could not add itself to PATH. See the installation log." /SD IDOK
@@ -63,7 +74,7 @@ SectionEnd
 Section "Uninstall"
   SetRegView 64
   ${If} ${FileExists} "$INSTDIR\vire.exe"
-    nsExec::ExecToLog '"$INSTDIR\vire.exe" _stop-page'
+    nsExec::ExecToLog '"${POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\windows-path.ps1" -Action Stop -Directory "$INSTDIR"'
     Pop $0
     ${If} $0 S!= "0"
       MessageBox MB_ICONSTOP "Vire could not close its review server. See the uninstall log." /SD IDOK
@@ -71,14 +82,19 @@ Section "Uninstall"
       Abort
     ${EndIf}
   ${EndIf}
-  nsExec::ExecToLog '"$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\windows-path.ps1" -Action Remove -Directory "$INSTDIR"'
+  Delete "$INSTDIR\vire.exe"
+  ${If} ${FileExists} "$INSTDIR\vire.exe"
+    MessageBox MB_ICONSTOP "Vire could not remove the installed executable. Close Vire and try again." /SD IDOK
+    SetErrorLevel 1
+    Abort
+  ${EndIf}
+  nsExec::ExecToLog '"${POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\windows-path.ps1" -Action Remove -Directory "$INSTDIR"'
   Pop $0
   ${If} $0 S!= "0"
     MessageBox MB_ICONSTOP "Vire could not remove its PATH entry. See the uninstall log." /SD IDOK
     SetErrorLevel 1
     Abort
   ${EndIf}
-  Delete "$INSTDIR\vire.exe"
   Delete "$INSTDIR\THIRD-PARTY-NOTICES.txt"
   Delete "$INSTDIR\windows-path.ps1"
   Delete "$INSTDIR\Uninstall.exe"

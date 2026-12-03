@@ -351,7 +351,7 @@ func (h reviewHub) startWake(ctx context.Context, s store, now time.Time, runnin
 func (h reviewHub) finishWake(s store, started agentConnection, result error) error {
 	err := h.recordWakeOutcome(s, started, result)
 	if started.Reviewer != nil || result != nil {
-		err = errors.Join(err, recoverCodeWake(s, started.WakeID))
+		err = errors.Join(err, recoverAgentWake(s, started.WakeID))
 	}
 	// The linked review is usable even if remembering its account fails.
 	_ = h.savePendingCodeAccounts(s)

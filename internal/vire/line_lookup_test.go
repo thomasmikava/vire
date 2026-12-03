@@ -64,9 +64,22 @@ func TestLineLookupWakesAgentAndChecksSelectedLines(t *testing.T) {
 	if actual, err := os.ReadFile(logFile); err != nil || !strings.HasSuffix(string(actual), lookupID+"\n") {
 		t.Fatalf("the agent did not receive the line lookup signal: %s %v", actual, err)
 	}
+	wake := token()
+	t.Setenv(codeInboxWakeEnv, wake)
+	claimed := readInboxEvent(t, s)
+	if claimed.Status != "find-lines" || claimed.Claim == "" {
+		t.Fatalf("the agent could not claim the line lookup: %+v", claimed)
+	}
+	if err := recoverAgentWake(s, wake); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(codeInboxWakeEnv, "")
 	event := readInboxEvent(t, s)
 	if event.Status != "find-lines" || event.LineLookup == nil || event.LineLookup.ID != lookupID || event.Card == nil {
 		t.Fatalf("incorrect line lookup event: %+v", event)
+	}
+	if event.Claim == claimed.Claim {
+		t.Fatal("retry reused the previous agent's claim")
 	}
 	var linked, full, stderr bytes.Buffer
 	if code := Run([]string{"lines", "--branch", "precise", "--request", lookupID}, strings.NewReader(""), &linked, &stderr); code != 0 ||

@@ -51,6 +51,31 @@ func readInboxEvent(t *testing.T, s store) inboxEvent {
 	return event
 }
 
+func TestFailedWakeReleasesBehaviorQuestion(t *testing.T) {
+	s := inboxReview(t, t.TempDir(), "feature")
+	question := postQuestion(t, s, "Does this apply to old records?")
+	wake := token()
+	t.Setenv(codeInboxWakeEnv, wake)
+	first := readInboxEvent(t, s)
+	if first.Question == nil || first.Question.ID != question.ID || first.Claim == "" {
+		t.Fatalf("wake did not claim the question: %+v", first)
+	}
+	if err := recoverAgentWake(s, token()); err != nil {
+		t.Fatal(err)
+	}
+	if busy := readInboxEvent(t, s); busy.Status != "busy" {
+		t.Fatalf("an unrelated wake released the question: %+v", busy)
+	}
+	if err := recoverAgentWake(s, wake); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(codeInboxWakeEnv, "")
+	retry := readInboxEvent(t, s)
+	if retry.Question == nil || retry.Question.ID != question.ID || retry.Claim == "" || retry.Claim == first.Claim {
+		t.Fatalf("question was not available immediately with a new claim: %+v", retry)
+	}
+}
+
 func TestInboxDeliveryAndFollowUp(t *testing.T) {
 	s := inboxReview(t, t.TempDir(), "feature")
 	first := postQuestion(t, s, "Does this apply to old records?")

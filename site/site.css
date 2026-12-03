@@ -80,6 +80,12 @@ a, button, label { touch-action: manipulation; }
   text-wrap: pretty;
 }
 .hero-actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-block-start: 1.4rem; }
+.hero-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .85rem; margin-block-start: 1.75rem; }
+.hero-detail { padding: clamp(1rem, 2vw, 1.4rem); border: 1px solid var(--border); border-radius: .75rem; background: var(--panel); }
+.hero-detail h2 { font-size: clamp(1.35rem, 2.4vw, 1.7rem); line-height: 1.15; letter-spacing: -.025em; }
+.hero-detail p { max-width: 46ch; margin-block-start: .55rem; font-size: 1.0625rem; line-height: 1.45; }
+.detail-link { display: inline-block; margin-block-start: .85rem; text-underline-offset: .2em; }
+.detail-link:hover { color: var(--accent); }
 .button {
   display: inline-flex;
   justify-content: center;
@@ -131,8 +137,13 @@ a, button, label { touch-action: manipulation; }
 :is(.example-flow, .flow-dialog) .flow-body:focus-visible { outline-offset: -3px; }
 :is(.example-flow, .flow-dialog) .insp button.link .text { text-decoration: underline; text-underline-offset: .15em; }
 
-.example, .download, .setup { border-block-start: 1px solid var(--border); padding-block: clamp(3rem, 6vw, 5.5rem); }
+.example, .data-handling, .download, .setup { border-block-start: 1px solid var(--border); padding-block: clamp(3rem, 6vw, 5.5rem); }
 .example { padding-block-start: clamp(2.25rem, 4vw, 3.5rem); }
+.data-handling { padding-block: clamp(2.5rem, 5vw, 4.25rem); }
+.data-details { max-width: 58rem; margin: 0; border-block-end: 1px solid var(--border); }
+.data-details > div { display: grid; grid-template-columns: minmax(10rem, 15rem) 1fr; gap: .35rem 1.5rem; padding-block: 1rem; border-block-start: 1px solid var(--border); }
+.data-details dt { font-weight: 750; font-size: 1.125rem; }
+.data-details dd { margin: 0; color: var(--body); font-size: 1.0625rem; }
 .section-intro { max-width: 44rem; margin-block-end: 2rem; }
 .section-intro h2 {
   margin-block-start: .3rem;
@@ -288,5 +299,6 @@ code { font: .9rem/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; overfl
   .masthead nav { gap: .65rem; font-size: .9rem; }
   .hero { padding-block: 2.5rem; }
   .hero h1 { font-size: clamp(2.65rem, 11vw, 3.4rem); }
+  .data-details > div, .hero-details { grid-template-columns: minmax(0, 1fr); }
   .example-facts, .viewer-evidence[data-mode="both"] { grid-template-columns: minmax(0, 1fr); }
 }

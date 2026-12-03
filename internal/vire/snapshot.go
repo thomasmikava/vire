@@ -198,23 +198,6 @@ func refreshWorkingReview(ctx context.Context, s store, config Config, base stri
 			// its existing card rounds and feedback remain in place.
 			r.Round = oldRound
 		}
-		staleWorkingEvidence(r)
 		return nil
 	})
-}
-
-func staleWorkingEvidence(r *Review) {
-	for i := range r.Cards {
-		card := &r.Cards[i]
-		if slices.ContainsFunc(card.Scenarios, func(id string) bool { return slices.Contains(r.CaptureDirty, id) }) {
-			withhold(card)
-		}
-	}
-	for i := range r.Evidence {
-		e := &r.Evidence[i]
-		if slices.Contains(r.CaptureDirty, e.Scenario) {
-			e.Status = "unverified"
-			e.Problem = "The working snapshot changed and this scenario needs a new capture."
-		}
-	}
 }

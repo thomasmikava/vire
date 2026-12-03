@@ -2,6 +2,7 @@ package vire
 
 import (
 	"fmt"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -17,6 +18,9 @@ func validateScenario(s Scenario) error {
 	}
 	if s.AfterOnly && s.Kind != "web" {
 		return fmt.Errorf("scenario %s: afterOnly is for new web states", s.ID)
+	}
+	if err := validateNavigationStatuses(s.ExpectedStatuses, s.Kind == "web"); err != nil {
+		return fmt.Errorf("scenario %s: %w", s.ID, err)
 	}
 	switch s.Kind {
 	case "web", "http":
@@ -37,6 +41,21 @@ func validateScenario(s Scenario) error {
 	for _, step := range s.Steps {
 		if !slices.Contains([]string{"click", "fill", "press", "select", "wait", "scroll", "goto", "shot", "totp", "check"}, step.Action) {
 			return fmt.Errorf("unknown step action %q", step.Action)
+		}
+		if err := validateNavigationStatuses(step.ExpectedStatuses, s.Kind == "web" && step.Action == "goto"); err != nil {
+			return fmt.Errorf("scenario %s, %q step: %w", s.ID, step.Action, err)
+		}
+	}
+	return nil
+}
+
+func validateNavigationStatuses(statuses []int, navigation bool) error {
+	if len(statuses) > 0 && !navigation {
+		return fmt.Errorf("expectedStatuses applies to web routes and goto steps")
+	}
+	for _, status := range statuses {
+		if status < http.StatusOK || status >= 600 {
+			return fmt.Errorf("expected HTTP status %d must be between 200 and 599", status)
 		}
 	}
 	return nil
@@ -76,17 +95,6 @@ func applyRecord(r *Review, in Input, hunks []Hunk) error {
 			r.Scenarios[index] = scenario
 		}
 		r.CaptureDirty = addUnique(r.CaptureDirty, scenario.ID)
-		for i := range r.Cards {
-			if slices.Contains(r.Cards[i].Scenarios, scenario.ID) {
-				withhold(&r.Cards[i])
-			}
-		}
-		for i := range r.Evidence {
-			if r.Evidence[i].Scenario == scenario.ID {
-				r.Evidence[i].Status = "unverified"
-				r.Evidence[i].Problem = "The scenario changed and needs a new capture."
-			}
-		}
 	}
 	for _, reason := range in.Dismissals {
 		if _, ok := lookup[reason.Hunk]; !ok || strings.TrimSpace(reason.Reason) == "" {
@@ -237,7 +245,9 @@ func validateCard(card *Card, r *Review, hunks map[string]Hunk) error {
 
 func verified(r *Review, ids []string) bool {
 	return len(ids) > 0 && !slices.ContainsFunc(ids, func(id string) bool {
-		return !slices.ContainsFunc(r.Evidence, func(e Evidence) bool { return e.ID == id && e.Status == "verified" && !e.Flaky })
+		return !slices.ContainsFunc(r.Evidence, func(e Evidence) bool {
+			return e.ID == id && e.Status == "verified" && !e.Flaky && !captureStale(r, e.Scenario)
+		})
 	})
 }
 

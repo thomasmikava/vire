@@ -429,7 +429,7 @@ func (w *worker) web(s Scenario, state string, value *result) error {
 	if err := page.Clock().SetFixedTime(w.clock); err != nil {
 		return err
 	}
-	if err := w.step(page, Step{Action: "goto", Target: s.Route}); err != nil {
+	if err := w.step(page, Step{Action: "goto", Target: s.Route, ExpectedStatuses: s.ExpectedStatuses}); err != nil {
 		return err
 	}
 	for _, step := range s.Steps {
@@ -469,15 +469,19 @@ func (w *worker) shot(page pw.Page, title, target string, value *result) error {
 	if err != nil {
 		return err
 	}
-	route := ""
-	if current, err := url.Parse(page.URL()); err == nil && current.Scheme+"://"+current.Host == w.origin {
-		route = redactText(current.EscapedPath(), w.job.Config)
-		if route == "" {
-			route = "/"
-		}
-	}
-	value.Shots = append(value.Shots, artifact{Title: title, Route: route, PNG: png})
+	value.Shots = append(value.Shots, artifact{Title: title, Route: w.localPagePath(page.URL()), PNG: png})
 	return nil
+}
+
+func (w *worker) localPagePath(address string) string {
+	current, err := url.Parse(address)
+	if err != nil || current.Scheme+"://"+current.Host != w.origin {
+		return ""
+	}
+	if current.EscapedPath() == "" {
+		return "/"
+	}
+	return redactText(current.EscapedPath(), w.job.Config)
 }
 
 func requireWebFonts(page pw.Page, fonts []string) error {
@@ -531,8 +535,21 @@ func (w *worker) step(page pw.Page, step Step) error {
 		if err != nil {
 			return err
 		}
-		_, err = page.Goto(address, pw.PageGotoOptions{WaitUntil: pw.WaitUntilStateDomcontentloaded})
-		return err
+		response, err := page.Goto(address, pw.PageGotoOptions{WaitUntil: pw.WaitUntilStateDomcontentloaded})
+		if err != nil {
+			return err
+		}
+		if response == nil {
+			if len(step.ExpectedStatuses) != 0 {
+				return fmt.Errorf("navigation produced no HTTP response, expected %v", step.ExpectedStatuses)
+			}
+			return nil
+		}
+		status := response.Status()
+		if (len(step.ExpectedStatuses) == 0 && status < http.StatusBadRequest) || slices.Contains(step.ExpectedStatuses, status) {
+			return nil
+		}
+		return fmt.Errorf("navigation returned unexpected HTTP %d for %s", status, w.localPagePath(address))
 	case "click":
 		return locator.Click()
 	case "fill", "totp":

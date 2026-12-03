@@ -423,6 +423,15 @@
         "route": {
           "type": "string"
         },
+        "expectedStatuses": {
+          "description": "Allowed HTTP statuses for the initial web navigation. Unexpected 4xx and 5xx responses fail capture by default.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 599
+          }
+        },
         "role": {
           "type": "string"
         },
@@ -483,6 +492,15 @@
         },
         "optional": {
           "type": "boolean"
+        },
+        "expectedStatuses": {
+          "description": "Allowed HTTP statuses for a goto step. Unexpected 4xx and 5xx responses fail capture by default.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 200,
+            "maximum": 599
+          }
         }
       },
       "required": [

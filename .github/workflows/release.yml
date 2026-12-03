@@ -88,9 +88,15 @@ jobs:
             if ($version -ne "Vire $env:GITHUB_REF_NAME") { throw "Unexpected version $version" }
             $paths = [Environment]::GetEnvironmentVariable('Path', 'User').Split(';')
             if (@($paths | Where-Object { $_ -eq $directory }).Count -ne 1) { throw 'Vire was not added to PATH exactly once.' }
+            if (Get-Process -Name vire -ErrorAction SilentlyContinue) { throw 'The previous review server did not stop.' }
+            & "$directory\vire.exe" reviews --no-open | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'The installed review server could not start.' }
           }
+          $registered = Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Vire' 'UninstallString'
+          if ($registered -ne ('"' + (Join-Path $directory 'Uninstall.exe') + '"')) { throw 'The registered uninstall command is invalid.' }
           $uninstall = Start-Process "$directory\Uninstall.exe" -ArgumentList '/S' -Wait -PassThru
           if ($uninstall.ExitCode -ne 0 -or (Test-Path "$directory\vire.exe")) { throw 'Uninstall failed.' }
+          if (Get-Process -Name vire -ErrorAction SilentlyContinue) { throw 'The review server is still running after uninstall.' }
           if ([Environment]::GetEnvironmentVariable('Path', 'User') -ne $original) { throw 'Uninstall altered the original PATH.' }
 
   publish:

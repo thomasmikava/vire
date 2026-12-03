@@ -43,7 +43,7 @@ func (s codeThreads) codePending(id string, now time.Time) bool {
 
 // A wake process may fail before it replies. Its claim belongs to that
 // invocation, so a reconnect cannot lose a different listener's claim.
-func recoverCodeWake(s store, wake string) error {
+func recoverAgentWake(s store, wake string) error {
 	if !validFeedbackToken(wake) {
 		return nil
 	}
@@ -68,8 +68,6 @@ func recoverCodeWake(s store, wake string) error {
 				return err
 			}
 		}
-	} else if state.question(claim.Question) == nil {
-		return nil
 	}
 	err = os.Remove(questionClaimPath(s))
 	if errors.Is(err, os.ErrNotExist) {

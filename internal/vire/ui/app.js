@@ -1541,6 +1541,11 @@ function renderChangeList() {
     renderStates());
 }
 
+function stateChecked(card) {
+  return card.checked && card.change !== "pending" && card.change !== "removed" &&
+    evidenceFor(card).some(e => e.status === "verified" && !e.flaky && arr(e.shots).some(shot => shot.after));
+}
+
 function renderStates() {
   const rows = cards().filter(card => card.kind === "state" && card.change !== "removed");
   if (!rows.length) return null;
@@ -1548,7 +1553,7 @@ function renderStates() {
     el("span", { class: "kicker", id: "states" }, "States checked"),
     el("div", { class: "states" }, STATES.map(name => {
       const row = rows.find(card => card.state === name);
-      const checked = row && row.checked && evidenceFor(row).some(e => e.status === "verified" && !e.flaky && arr(e.shots).length);
+      const checked = row && stateChecked(row);
       return el("span", { class: "state" + (checked ? " checked" : ""), title: row && row.reason ? row.reason : null },
         checked ? icon("approve", 12, 2.4) : el("span", { "aria-hidden": "true" }, "–"), name,
         el("span", { class: "hide-sm", style: { position: "absolute", left: "-9999px" } }, checked ? " checked" : " not checked"));
@@ -1712,7 +1717,7 @@ function itemPairRows(card) {
   ];
   if (card.state) return [
     ["What did we want to check?", STATE_CHECK[card.state] || card.state],
-    ["Was it checked?", [el("strong", {}, card.checked ? "Yes." : "No."), !card.checked && card.reason && " " + card.reason]]
+    ["Was it checked?", [el("strong", {}, stateChecked(card) ? "Yes." : card.checked ? "Not yet." : "No."), !card.checked && card.reason && " " + card.reason]]
   ];
   return [];
 }

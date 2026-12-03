@@ -584,7 +584,7 @@ func TestCodeWakeReleasesOnlyItsClaimAndPreservesUncertainDelivery(t *testing.T)
 	if err != nil || event.CodeJob == nil {
 		t.Fatalf("could not claim the refresh: %+v %v", event, err)
 	}
-	if err := recoverCodeWake(s, token()); err != nil {
+	if err := recoverAgentWake(s, token()); err != nil {
 		t.Fatal(err)
 	}
 	blocked, err := claimNextFeedback(s, now.Add(time.Second))

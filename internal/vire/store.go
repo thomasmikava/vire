@@ -165,6 +165,9 @@ func (s store) read() (Review, error) {
 	if err == nil && (r.SchemaVersion != 1 || r.Branch != s.branch) {
 		err = errors.New("review version or branch does not match")
 	}
+	if err == nil {
+		invalidateStaleCaptures(&r)
+	}
 	return r, err
 }
 
@@ -182,6 +185,7 @@ func (s store) update(edit func(*Review) error) (Review, error) {
 	if err := edit(&r); err != nil {
 		return r, err
 	}
+	invalidateStaleCaptures(&r)
 	if previous.Commits.MergeBase != r.Commits.MergeBase || previous.Commits.Head != r.Commits.Head {
 		carryFileViews(s, previous, &r)
 	}
@@ -401,30 +405,48 @@ func syncReview(r *Review, c Commits, hunks []Hunk, flows, before []Flow, rewrit
 			}
 		}
 	}
-	if r.AllCapture {
-		for i := range r.Cards {
-			withhold(&r.Cards[i])
+}
+
+func captureStale(r *Review, scenario string) bool {
+	return scenario != "" && (r.AllCapture || slices.Contains(r.CaptureDirty, scenario))
+}
+
+func invalidateStaleCaptures(r *Review) {
+	if !r.AllCapture && len(r.CaptureDirty) == 0 {
+		return
+	}
+	stale := make(map[string]bool)
+	for i := range r.Evidence {
+		e := &r.Evidence[i]
+		if !captureStale(r, e.Scenario) {
+			continue
 		}
-		for i := range r.Evidence {
-			if r.Evidence[i].Scenario != "" {
-				r.Evidence[i].Status = "unverified"
-				r.Evidence[i].Problem = "This scenario needs a new capture."
+		stale[e.ID] = true
+		if e.Status == "verified" {
+			e.Status = "unverified"
+			if e.Problem == "" {
+				e.Problem = "This scenario needs a new capture."
 			}
 		}
 	}
-}
-
-func withhold(card *Card) {
-	if card.Status == "verified" {
-		if len(card.Hunks) > 0 {
-			card.Status = "inferred"
-		} else {
-			card.Status = "unverified"
-		}
+	usesStaleEvidence := func(ids []string) bool {
+		return slices.ContainsFunc(ids, func(id string) bool { return stale[id] })
 	}
-	for i := range card.Claims {
-		if card.Claims[i].Status == "verified" {
-			card.Claims[i].Status = card.Status
+	for i := range r.Cards {
+		card := &r.Cards[i]
+		fallback := "unverified"
+		if len(card.Hunks) > 0 {
+			fallback = "inferred"
+		}
+		if card.Status == "verified" && (usesStaleEvidence(card.Evidence) ||
+			slices.ContainsFunc(card.Scenarios, func(id string) bool { return captureStale(r, id) })) {
+			card.Status = fallback
+		}
+		for j := range card.Claims {
+			claim := &card.Claims[j]
+			if claim.Status == "verified" && usesStaleEvidence(claim.Evidence) {
+				claim.Status = fallback
+			}
 		}
 	}
 }

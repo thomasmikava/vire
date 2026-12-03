@@ -1,9 +1,20 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('Add', 'Remove')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Add', 'Remove', 'Stop')][string]$Action,
     [Parameter(Mandatory)][string]$Directory
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Action -eq 'Stop') {
+    $binary = Join-Path $Directory 'vire.exe'
+    $running = @(Get-Process -Name vire -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $binary })
+    if ($running.Count) {
+        & $binary _stop-page
+        if ($LASTEXITCODE -ne 0) { throw "Vire returned exit code $LASTEXITCODE while stopping its review server." }
+        Wait-Process -InputObject $running -Timeout 20
+    }
+    return
+}
+
 $user = [Microsoft.Win32.Registry]::CurrentUser
 $environment = $user.CreateSubKey('Environment')
 $product = $user.CreateSubKey('Software\Microsoft\Windows\CurrentVersion\Uninstall\Vire')

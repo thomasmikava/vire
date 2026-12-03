@@ -164,13 +164,21 @@ func claimNextFeedback(s store, now time.Time) (inboxEvent, error) {
 		event.Status = "busy"
 		return event, nil
 	}
+	wake := os.Getenv(codeInboxWakeEnv)
+	if !validFeedbackToken(wake) {
+		wake = ""
+	}
+	newClaim := func(id string, expires time.Time) questionClaim {
+		return questionClaim{Question: id, Token: token(), Wake: wake, Expires: expires}
+	}
+	expires := now.UTC().Add(questionClaimDuration)
 	index := slices.IndexFunc(r.Feedback, Feedback.awaitsAgent)
 	if index < 0 {
 		for _, lookup := range r.LineLookups {
 			if !lookup.pending(r) {
 				continue
 			}
-			claim = questionClaim{Question: lookup.ID, Token: token(), Expires: now.UTC().Add(questionClaimDuration)}
+			claim = newClaim(lookup.ID, expires)
 			if err := writeJSON(questionClaimPath(s), claim); err != nil {
 				return event, err
 			}
@@ -178,15 +186,10 @@ func claimNextFeedback(s store, now time.Time) (inboxEvent, error) {
 				Claim: claim.Token, ClaimExpires: &claim.Expires, ReviewDir: s.dir}, nil
 		}
 		if next, id := code.nextCodeEvent(now); id != "" {
-			expires := now.UTC().Add(questionClaimDuration)
 			if next.CodeJob != nil && next.CodeJob.Expires.Before(expires) {
 				expires = next.CodeJob.Expires
 			}
-			wake := os.Getenv(codeInboxWakeEnv)
-			if !validFeedbackToken(wake) {
-				wake = ""
-			}
-			claim := questionClaim{Question: id, Token: token(), Wake: wake, Expires: expires}
+			claim := newClaim(id, expires)
 			if err := writeJSON(questionClaimPath(s), claim); err != nil {
 				return event, err
 			}
@@ -196,7 +199,7 @@ func claimNextFeedback(s store, now time.Time) (inboxEvent, error) {
 		return event, nil
 	}
 	q := r.Feedback[index]
-	claim = questionClaim{Question: q.ID, Token: token(), Expires: now.UTC().Add(questionClaimDuration)}
+	claim = newClaim(q.ID, expires)
 	if err := writeJSON(questionClaimPath(s), claim); err != nil {
 		return event, err
 	}

@@ -123,29 +123,31 @@ type Dismissal struct {
 }
 
 type Step struct {
-	Action   string `json:"action"`
-	Target   string `json:"target,omitempty"`
-	Value    string `json:"value,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Env      string `json:"env,omitempty"`
-	Optional bool   `json:"optional,omitempty"`
+	Action           string `json:"action"`
+	Target           string `json:"target,omitempty"`
+	Value            string `json:"value,omitempty"`
+	Title            string `json:"title,omitempty"`
+	Env              string `json:"env,omitempty"`
+	Optional         bool   `json:"optional,omitempty"`
+	ExpectedStatuses []int  `json:"expectedStatuses,omitempty"`
 }
 
 type Scenario struct {
-	ID        string          `json:"id"`
-	Title     string          `json:"title"`
-	Kind      string          `json:"kind"`
-	Route     string          `json:"route,omitempty"`
-	Role      string          `json:"role,omitempty"`
-	Viewport  string          `json:"viewport,omitempty"`
-	Locale    string          `json:"locale,omitempty"`
-	Writes    bool            `json:"writes,omitempty"`
-	AfterOnly bool            `json:"afterOnly,omitempty"`
-	Steps     []Step          `json:"steps,omitempty"`
-	Method    string          `json:"method,omitempty"`
-	Body      json.RawMessage `json:"body,omitempty"`
-	Command   Command         `json:"command,omitempty,omitzero"`
-	File      string          `json:"file,omitempty"`
+	ID               string          `json:"id"`
+	Title            string          `json:"title"`
+	Kind             string          `json:"kind"`
+	Route            string          `json:"route,omitempty"`
+	ExpectedStatuses []int           `json:"expectedStatuses,omitempty"`
+	Role             string          `json:"role,omitempty"`
+	Viewport         string          `json:"viewport,omitempty"`
+	Locale           string          `json:"locale,omitempty"`
+	Writes           bool            `json:"writes,omitempty"`
+	AfterOnly        bool            `json:"afterOnly,omitempty"`
+	Steps            []Step          `json:"steps,omitempty"`
+	Method           string          `json:"method,omitempty"`
+	Body             json.RawMessage `json:"body,omitempty"`
+	Command          Command         `json:"command,omitempty,omitzero"`
+	File             string          `json:"file,omitempty"`
 }
 
 type Shot struct {

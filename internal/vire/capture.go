@@ -265,10 +265,10 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 				saved.CaptureDirty = addUnique(saved.CaptureDirty, e.Scenario)
 			}
 		}
+		saved.AllCapture = false
 		for i := range saved.Cards {
 			applyCaptured(saved, &saved.Cards[i])
 		}
-		saved.AllCapture = false
 		saved.CaptureConfigID = captureConfigID
 		return nil
 	})
@@ -295,7 +295,6 @@ func applyCaptured(r *Review, card *Card) {
 	for _, scenario := range card.Scenarios {
 		id := "capture:" + scenario
 		if !verified(r, []string{id}) {
-			withhold(card)
 			return
 		}
 		ids = append(ids, id)
@@ -466,6 +465,11 @@ func buildPlan(ctx context.Context, c Config, l LocalConfig, configHash string, 
 		}
 	}
 	for name, role := range c.Roles {
+		for _, step := range role.Login {
+			if err := validateNavigationStatuses(step.ExpectedStatuses, step.Action == "goto"); err != nil {
+				return p, fmt.Errorf("role %q login: %w", name, err)
+			}
+		}
 		mode := l.Accounts[name]
 		if mode == "" {
 			mode = "existing"
