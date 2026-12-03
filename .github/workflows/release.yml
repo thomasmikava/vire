@@ -19,7 +19,7 @@ jobs:
       matrix:
         include:
           - os: darwin
-            runner: macos-15
+            runner: macos-15-intel
           - os: linux
             runner: ubuntu-24.04
           - os: windows
