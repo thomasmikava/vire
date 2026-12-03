@@ -35,7 +35,9 @@ const usage = `Vire reviews what a code change does for users.
   agent listen --host codex|claude [--branch NAME] [--no-open] [--working]
   agent start --host codex|claude [--branch NAME] [--base REF] [--no-open] [--working]
   agent     [status|connect|disconnect] [--branch NAME] [--working] [-- WAKE_COMMAND ...]
-  reply     [--branch NAME] [--working] (--question ID | --request ID | --lines ID) --claim TOKEN < reply
+  reply     [--branch NAME] [--working] (--question ID | --request ID | --lines ID | --code ID) --claim TOKEN < reply
+  code-note [--branch NAME] [--working] < note.json  Save a private inline comment
+  code-protocol             Print the agent protocol for inline code review
   lines     [--branch NAME] [--working] --request ID [--all]
   notes     [--branch NAME] [--working] --item ID
   export    --out NEW_DIRECTORY [--branch NAME] [--working]
@@ -87,6 +89,16 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			return errors.New("invalid server arguments")
 		}
 		return (reviewHub{dir: args[0]}).serve(ctx)
+	case "code-protocol":
+		if len(args) != 0 {
+			return errors.New("code-protocol takes no arguments")
+		}
+		data, err := skills.ReadFile("skills/vire-feedback/references/code-review.md")
+		if err != nil {
+			return err
+		}
+		_, err = out.Write(data)
+		return err
 	case "schema":
 		name := "review"
 		if len(args) == 1 {
@@ -106,15 +118,15 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	var o cliOptions
 	flags.StringVar(&o.branch, "branch", "", "branch to review, defaults to the current branch")
 	flags.StringVar(&o.base, "base", "", "base branch or commit")
-	if slices.Contains([]string{"diff", "record", "check", "capture", "review", "inbox", "agent", "reply", "lines", "notes", "feedback", "export", "clean"}, command) {
+	if slices.Contains([]string{"diff", "record", "check", "capture", "review", "inbox", "agent", "reply", "code-note", "lines", "notes", "feedback", "export", "clean"}, command) {
 		flags.BoolVar(&o.working, "working", false, "use the saved working-tree snapshot for this branch")
 	}
 	sub := ""
-	var question, request, claim, reviewerHost, noteItem, lookupID string
+	var question, request, claim, reviewerHost, noteItem, lookupID, codeID string
 	var allFileChanges bool
 	var inbox inboxOptions
 	switch command {
-	case "init", "instructions":
+	case "init", "instructions", "code-note":
 	case "snapshot":
 		flags.BoolVar(&o.adopt, "adopt", false, "convert a matching legacy same-commit review in place")
 	case "diff":
@@ -157,6 +169,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		flags.StringVar(&question, "question", "", "question ID from vire inbox")
 		flags.StringVar(&request, "request", "", "change request ID from vire inbox")
 		flags.StringVar(&lookupID, "lines", "", "line lookup ID from vire inbox")
+		flags.StringVar(&codeID, "code", "", "code review event ID from vire inbox")
 		flags.StringVar(&claim, "claim", "", "claim token from vire inbox")
 	case "lines":
 		flags.StringVar(&lookupID, "request", "", "line lookup ID from vire inbox")
@@ -247,6 +260,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		}
 	}
 	switch command {
+	case "code-note":
+		return saveAgentCodeNote(s, in, out)
 	case "lines":
 		return showLineContext(s, lookupID, allFileChanges, out)
 	case "notes":
@@ -258,6 +273,12 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	case "inbox":
 		return inboxCommand(ctx, s, inbox, out)
 	case "reply":
+		if codeID != "" {
+			if lookupID != "" || question != "" || request != "" {
+				return errors.New("choose one reply ID")
+			}
+			return replyCode(s, codeID, claim, in, out)
+		}
 		if lookupID != "" {
 			if question != "" || request != "" {
 				return errors.New("choose --question, --request, or --lines")

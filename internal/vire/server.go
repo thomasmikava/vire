@@ -10,13 +10,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
+
+	webassets "vire"
 )
 
 //go:embed ui
@@ -26,19 +27,24 @@ const reviewFontAsset = "atkinson-hyperlegible-next.woff2"
 const reviewFontLicense = "atkinson-hyperlegible-next-OFL.txt"
 const reviewSyntaxAsset = "syntax.js"
 const reviewSyntaxLicense = "syntax-LICENSE.txt"
+const flowStyleAsset = "flow.css"
+const flowScriptAsset = "flow.js"
+const reviewDOMAsset = "review-dom.js"
 
 var errFindingsUndecided = errors.New("choose Request fix or Accept risk for each finding before finishing")
+var errRoundDrafts = errors.New("There are unsent code drafts. Review them before finishing.")
 var errRoundChanged = errors.New("The review changed. Check the latest round before finishing.")
 var errFilesUnviewed = errors.New("There are files left to view. Check the latest file progress before finishing.")
 
 // Include the local server API version as well as the assets, so reopening a
 // review replaces a previously running server with an incompatible API.
-var pageAssets = []string{"index.html", "app.js", "style.css", "code-review.js", reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense}
+var pageAssets = []string{"index.html", "app.js", "style.css", "code-review.js", "code-threads.js",
+	flowStyleAsset, flowScriptAsset, reviewDOMAsset, reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense}
 
 var pageVersion = func() string {
-	data := []byte("review-hub-7")
+	data := []byte("review-hub-8")
 	for _, name := range pageAssets {
-		asset, _ := webAssets.ReadFile("ui/" + name)
+		asset, _ := readPageAsset(name)
 		data = append(data, asset...)
 	}
 	return digest(data)
@@ -59,6 +65,9 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		switch path {
+		case "code-threads":
+			h.serveCodeThreads(w, r, s, path)
+			return
 		case "snapshot":
 			var request struct {
 				Adopt bool `json:"adopt"`
@@ -187,6 +196,7 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 			var request struct {
 				Round         int  `json:"round"`
 				AllowUnviewed bool `json:"allowUnviewed"`
+				AllowDrafts   bool `json:"allowDrafts"`
 			}
 			if r.ContentLength != 0 {
 				if err := decode(r.Body, &request); err != nil {
@@ -204,6 +214,15 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 				if request.Round != 0 && request.Round != v.Round {
 					return errRoundChanged
 				}
+				if !request.AllowDrafts {
+					code, err := s.readCodeThreads()
+					if err != nil {
+						return err
+					}
+					if len(code.Drafts) > 0 {
+						return errRoundDrafts
+					}
+				}
 				if request.Round != 0 && !request.AllowUnviewed {
 					count, err := unviewedFiles(s, *v)
 					if err != nil {
@@ -218,7 +237,7 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 			})
 			if err != nil {
 				status := http.StatusInternalServerError
-				if errors.Is(err, errFindingsUndecided) || errors.Is(err, errRoundChanged) || errors.Is(err, errFilesUnviewed) {
+				if errors.Is(err, errFindingsUndecided) || errors.Is(err, errRoundChanged) || errors.Is(err, errFilesUnviewed) || errors.Is(err, errRoundDrafts) {
 					status = http.StatusConflict
 				}
 				http.Error(w, err.Error(), status)
@@ -249,6 +268,8 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 		return
 	}
 	switch path {
+	case "code-threads", "code-pr-diff":
+		h.serveCodeThreads(w, r, s, path)
 	case "notes":
 		w.Header().Set("Cache-Control", "no-store")
 		item := r.URL.Query().Get("item")
@@ -306,7 +327,8 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 		_ = encode(w, h.capturePlanView(s, p))
 	case "changes":
 		serveSourceDiff(w, r, s)
-	case "", "app.js", "style.css", "code-review.js", reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense:
+	case "", "app.js", "style.css", "code-review.js", "code-threads.js", flowStyleAsset, flowScriptAsset, reviewDOMAsset,
+		reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense:
 		servePageAsset(w, r, path)
 	default:
 		if !strings.HasPrefix(path, "images/") || !safeRelative(path) || strings.Count(path, "/") != 1 || !imageName(strings.TrimPrefix(path, "images/")) {
@@ -326,11 +348,20 @@ func acceptPagePost(w http.ResponseWriter, r *http.Request, origin string) bool 
 	return true
 }
 
+func readPageAsset(name string) ([]byte, error) {
+	switch name {
+	case flowStyleAsset, flowScriptAsset, reviewDOMAsset:
+		return webassets.ReadSharedReviewAsset(name)
+	default:
+		return webAssets.ReadFile("ui/" + name)
+	}
+}
+
 func servePageAsset(w http.ResponseWriter, r *http.Request, path string) {
 	if path == "" {
 		path = "index.html"
 	}
-	file, err := webAssets.ReadFile("ui/" + path)
+	file, err := readPageAsset(path)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -490,7 +521,7 @@ func exportReview(s store, dest string, out io.Writer) error {
 		if name == reviewFontAsset || name == reviewSyntaxAsset || name == reviewSyntaxLicense {
 			continue
 		}
-		data, err := fs.ReadFile(webAssets, "ui/"+name)
+		data, err := readPageAsset(name)
 		if err != nil {
 			return err
 		}

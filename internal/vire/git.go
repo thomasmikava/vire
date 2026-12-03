@@ -19,7 +19,10 @@ import (
 )
 
 type repository struct{ root, checkout, alternateObjects string }
-type gitWorktree struct{ path, branch, head string }
+type gitWorktree struct {
+	path, branch, head, lockReason string
+	detached                       bool
+}
 
 func openRepo(cwd string) (repository, error) {
 	temp := repository{root: cwd}
@@ -102,6 +105,10 @@ func (r repository) worktrees() ([]gitWorktree, error) {
 				tree.branch = branch
 			} else if head, ok := strings.CutPrefix(field, "HEAD "); ok {
 				tree.head = head
+			} else if reason, ok := strings.CutPrefix(field, "locked "); ok {
+				tree.lockReason = reason
+			} else if field == "detached" {
+				tree.detached = true
 			}
 		}
 		result = append(result, tree)

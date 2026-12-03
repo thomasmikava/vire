@@ -449,6 +449,7 @@ function renderCodePage(item) {
       el("h1", { id: "code-title", tabindex: "-1", "data-focus": "code-title" }, card ? "Item source files" : "Changed files"),
       (card || codeIndex.working) && el("p", {}, [card?.title, codeIndex.saved ? "Saved working tree" : codeIndex.working && "Working tree"].filter(Boolean).join(" · ")))),
     el("div", { class: "code-head-actions" }, renderFileReviewProgress(selection.files, selection.scopes),
+      codeDiscussionTools(),
       codeIndex.working && btn(codeIndex.saved && codePage.savingSnapshot ? "Saving snapshot…" : codeIndex.saved ? "Refresh snapshot" : "Refresh files",
         () => codeIndex.saved ? refreshWorkingSnapshot() : refreshCodeFiles(render), { "data-focus": "code:refresh", disabled: codePage.savingSnapshot }),
       card && btn("All changed files", () => openCodePage("all", S.codeFile), { "data-focus": "code:all" })));
@@ -493,7 +494,7 @@ function renderItemCodeModal() {
   const position = readCodePosition(dialog);
   const close = closeDialogButton(dialog, { title: null, ...fileControlTip("Close"), "data-focus": "diff:modal:close" });
   fill(view.content, el("header", { class: "dialog-header code-modal-header" }, el("div", { class: "code-heading" },
-    el("h2", { id: "item-code-title" }, "Item source files"), el("p", {}, card.title)), renderFileReviewProgress(selection.files, selection.scopes), close),
+    el("h2", { id: "item-code-title" }, "Item source files"), el("p", {}, card.title)), renderFileReviewProgress(selection.files, selection.scopes), codeDiscussionTools(), close),
     renderCodeWorkspace(view, card, selection, select, update, "diff:modal"));
   restoreCodePosition(position, dialog);
   if (active) {
@@ -1118,32 +1119,39 @@ function codeToken({ content, htmlStyle }) {
   return token;
 }
 
-function diffCell(line, side) {
-  const numbers = side === "before" ? [line?.old] : side === "after" ? [line?.next] : [line?.old, line?.next];
+function diffCell(line, side, discuss) {
+  const numbers = side === "before" ? [[side, line?.old]] : side === "after" ?
+    [[side, line?.next]] : [["before", line?.old], ["after", line?.next]];
   const useBefore = side === "before" || side === "inline" && line?.mark === "-";
   const tokens = useBefore ? line?.beforeSyntax : line?.afterSyntax;
   const text = line?.parts ?? tokens?.map(codeToken) ?? line?.text;
   return el("div", { class: "diff-cell" + (line ? " mark-" + ({ "+": "add", "-": "del" }[line.mark] || "context") : " mark-empty"),
-    "data-viewed": line?.viewed },
+    "data-viewed": line?.viewed, "data-new-pr-line": line?.newPRLine },
     line?.viewed && el("span", { class: "diff-line-viewed", title: "Viewed" }, icon("approve", 13, 2.4),
       el("span", { class: "visually-hidden" }, useBefore ? "Viewed before line " + line.old : "Viewed after line " + line.next)),
-    numbers.map(n => el("span", { class: "diff-number", "aria-hidden": "true" }, n == null ? "" : String(n))),
+    numbers.map(([which, n]) => {
+      const label = "Comment on " + which + " line " + n;
+      return n != null && discuss ? el("button", { class: "diff-number code-line-button",
+        type: "button", "data-code-side": which, "data-code-line": n, "data-code-label": label,
+        "aria-label": label, title: label }, String(n), icon("other", 10, 2.2, { class: "code-gutter-plus" })) :
+        el("span", { class: "diff-number", "aria-hidden": "true" }, n == null ? "" : String(n));
+    }),
     el("span", { class: "diff-sign" }, line?.mark),
     el("span", { class: "diff-text" }, text, line?.note && el("span", { class: "diff-note" }, line.note)));
 }
 
-function diffLine(mode, before, after) {
+function diffLine(mode, before, after, discuss) {
   return el("div", { class: "diff-line", "data-linked": before?.focus || after?.focus,
     "data-old": before?.old, "data-next": (mode === "split" ? after : before)?.next }, mode === "split"
-    ? [diffCell(before, "before"), diffCell(after, "after")] : diffCell(before, "inline"));
+    ? [diffCell(before, "before", discuss), diffCell(after, "after", discuss)] : diffCell(before, "inline", discuss));
 }
 
-function diffLines(lines, mode) {
-  if (mode === "inline") return lines.map(line => diffLine(mode, line));
+function diffLines(lines, mode, discuss = false) {
+  if (mode === "inline") return lines.map(line => diffLine(mode, line, null, discuss));
   const rows = [];
   let removed = [], added = [];
   function flush() {
-    for (let i = 0; i < Math.max(removed.length, added.length); i++) rows.push(diffLine(mode, removed[i], added[i]));
+    for (let i = 0; i < Math.max(removed.length, added.length); i++) rows.push(diffLine(mode, removed[i], added[i], discuss));
     removed = [];
     added = [];
   }
@@ -1152,7 +1160,7 @@ function diffLines(lines, mode) {
     else if (line.mark === "+") added.push(line);
     else {
       flush();
-      rows.push(diffLine(mode, line, line));
+      rows.push(diffLine(mode, line, line, discuss));
     }
   }
   flush();
@@ -1533,9 +1541,11 @@ function codeComparison(file, request, card, alternate, header, update) {
   const jumpStatus = el("span", { class: "visually-hidden", role: "status" });
   const nextChange = viewedLabel && viewed < total && btn(["Next unviewed change", icon("down", 13, 2.2)],
     () => jumpToUnviewedChange(pane, jumpStatus), { class: "btn diff-next-change", "data-focus": "diff:next-unviewed" });
-  const scope = (itemScope || viewedLabel) && el("div", { class: "diff-scope" },
+  const addLineComment = file.fingerprint && blocks.length ? codeCommentEntry(pane) : null;
+  const scope = (itemScope || viewedLabel || addLineComment) && el("div", { class: "diff-scope" },
     itemScope && el("div", { class: "diff-scope-info" }, scopeSwitch, el("span", { class: "diff-scope-hidden", role: "status" }, hiddenLabel)),
-    viewedLabel && el("div", { class: "diff-scope-info" }, viewedLabel, nextChange, nextChange && jumpStatus));
+    viewedLabel && el("div", { class: "diff-scope-info" }, viewedLabel, nextChange, nextChange && jumpStatus),
+    addLineComment);
   const linePrompt = waiting && agentConnectionPrompt({ lines: true });
   const lineStatus = request.lineError || lookup?.result?.reason ||
     (waiting && !linePrompt && (agentState.answering === lookup.id ? "Finding exact lines…" : "Waiting for the agent to find exact lines."));
@@ -1561,15 +1571,17 @@ function codeComparison(file, request, card, alternate, header, update) {
       parts.map((block, i) => {
         const heading = block.lines && el("h3", { class: "diff-hunk" }, block.title);
         return [renderContextGap(file, request, visibleGaps[i], mode, pane, !focused && heading),
-          heading && el("section", { class: "diff-block" }, heading, diffLines(block.lines, mode))];
+          heading && el("section", { class: "diff-block" }, heading, diffLines(block.lines, mode, Boolean(file.fingerprint)))];
       }),
       renderContextGap(file, request, visibleGaps.at(-1), mode, pane));
     pane.scrollTop = 0;
     const target = anchor && pane.querySelector(anchor);
     if (target) scrollToDiffLine(pane, target);
+    pane.dispatchEvent(new Event("code-rows"));
   }
   pane.addEventListener("code-layout", () => paint(codeLayout()));
   paint(codeLayout());
+  if (file.fingerprint) wireCodeThreads(pane, file, request);
   return el("section", { class: "code-comparison", "aria-label": "File comparison" },
     header(viewedRanges, el("div", { class: "tabs", role: "group", "aria-label": "Diff layout" }, modes), alternate), scope, assistance, columns, pane);
 }

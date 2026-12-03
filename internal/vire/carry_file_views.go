@@ -173,10 +173,10 @@ func readViewLineMap(repo repository, old, next gitFileVersion) (viewLineMap, bo
 	mapping := viewLineMap{edits: edits, touched: make(map[string]bool)}
 	for _, edit := range edits {
 		for _, line := range edit.removed {
-			mapping.touched[line] = true
+			mapping.touched[strings.TrimSuffix(line, "\r")] = true
 		}
 		for _, line := range edit.added {
-			mapping.touched[line] = true
+			mapping.touched[strings.TrimSuffix(line, "\r")] = true
 		}
 	}
 	return mapping, len(edits) > 0
@@ -185,7 +185,7 @@ func readViewLineMap(repo repository, old, next gitFileVersion) (viewLineMap, bo
 func (m viewLineMap) line(number int, text string) (int, bool) {
 	// If another copy of this exact line was added or removed, Git can
 	// align it to a different occurrence. Leave those matches unviewed.
-	if m.touched[text] {
+	if m.touched[strings.TrimSuffix(text, "\r")] {
 		return 0, false
 	}
 	i := sort.Search(len(m.edits), func(i int) bool { return m.edits[i].before > number })

@@ -1,6 +1,12 @@
 *
 !go.mod
 !go.sum
+!webassets.go
+!site/
+!site/assets/
+!site/assets/flow.css
+!site/assets/flow.js
+!site/assets/review-dom.js
 !cmd/
 !cmd/**
 !internal/

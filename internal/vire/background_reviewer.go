@@ -177,6 +177,7 @@ func reviewerFollowUpPrompt(branch string) string {
 	return "Handle follow-up feedback in the saved Vire review for branch " + string(name) + " in this repository. " +
 		"Use the Vire feedback skill. Claim each item with vire inbox and send its result with vire reply. " +
 		"For a find-lines event, inspect the saved file diff with vire lines, then submit JSON using vire reply --lines. " +
+		"For code-question or code-remote, read vire code-protocol and reply with vire reply --code. " +
 		"Answer questions without editing code. Carry out explicitly requested fixes only on the matching checkout and report the outcome. " +
 		"Finish this turn when the inbox is empty."
 }
@@ -229,7 +230,7 @@ func (h reviewHub) runReviewer(ctx context.Context, s store, connection agentCon
 	cmd.Dir = s.repo.root
 	cmd.Env = append(dedicatedReviewerEnv(cmd.Environ()), "VIRE_REVIEW_BRANCH="+s.branch, "VIRE_REVIEW_ROOT="+s.repo.root)
 	if event != "" {
-		cmd.Env = append(cmd.Env, "VIRE_WAKE_EVENT="+event)
+		cmd.Env = append(cmd.Env, "VIRE_WAKE_EVENT="+event, codeInboxWakeEnv+"="+connection.WakeID)
 	}
 	configureProcess(cmd, false)
 	cmd.Cancel = func() error { return stopProcess(cmd) }

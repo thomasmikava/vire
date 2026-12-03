@@ -18,25 +18,29 @@ import (
 const questionClaimDuration = 10 * time.Minute
 const inboxPollInterval = 250 * time.Millisecond
 const answerLimit = 8000
+const codeInboxWakeEnv = "VIRE_CODE_INBOX_WAKE"
 
 type questionClaim struct {
 	Question string    `json:"question"`
 	Token    string    `json:"token"`
+	Wake     string    `json:"wake,omitempty"`
 	Expires  time.Time `json:"expires"`
 }
 
 type inboxEvent struct {
-	Status       string      `json:"status"`
-	Branch       string      `json:"branch"`
-	Question     *Feedback   `json:"question,omitempty"`
-	Request      *Feedback   `json:"request,omitempty"`
-	LineLookup   *lineLookup `json:"lineLookup,omitempty"`
-	Claim        string      `json:"claim,omitempty"`
-	ClaimExpires *time.Time  `json:"claimExpires,omitempty"`
-	Card         *Card       `json:"card,omitempty"`
-	Conversation []Feedback  `json:"conversation,omitempty"`
-	Evidence     []Evidence  `json:"evidence,omitempty"`
-	ReviewDir    string      `json:"reviewDir,omitempty"`
+	Status       string        `json:"status"`
+	Branch       string        `json:"branch"`
+	Question     *Feedback     `json:"question,omitempty"`
+	Request      *Feedback     `json:"request,omitempty"`
+	LineLookup   *lineLookup   `json:"lineLookup,omitempty"`
+	CodeJob      *codeJob      `json:"codeJob,omitempty"`
+	CodeQuestion *codeQuestion `json:"codeQuestion,omitempty"`
+	Claim        string        `json:"claim,omitempty"`
+	ClaimExpires *time.Time    `json:"claimExpires,omitempty"`
+	Card         *Card         `json:"card,omitempty"`
+	Conversation []Feedback    `json:"conversation,omitempty"`
+	Evidence     []Evidence    `json:"evidence,omitempty"`
+	ReviewDir    string        `json:"reviewDir,omitempty"`
 }
 
 type inboxPresence struct {
@@ -152,7 +156,11 @@ func claimNextFeedback(s store, now time.Time) (inboxEvent, error) {
 	if err != nil {
 		return event, err
 	}
-	if activeClaim(r, claim, now) {
+	code, err := s.readCodeThreads()
+	if err != nil {
+		return event, err
+	}
+	if activeClaim(r, claim, now) || now.Before(claim.Expires) && code.codePending(claim.Question, now) {
 		event.Status = "busy"
 		return event, nil
 	}
@@ -168,6 +176,22 @@ func claimNextFeedback(s store, now time.Time) (inboxEvent, error) {
 			}
 			return inboxEvent{Status: "find-lines", Branch: s.branch, LineLookup: &lookup, Card: lookup.card(r),
 				Claim: claim.Token, ClaimExpires: &claim.Expires, ReviewDir: s.dir}, nil
+		}
+		if next, id := code.nextCodeEvent(now); id != "" {
+			expires := now.UTC().Add(questionClaimDuration)
+			if next.CodeJob != nil && next.CodeJob.Expires.Before(expires) {
+				expires = next.CodeJob.Expires
+			}
+			wake := os.Getenv(codeInboxWakeEnv)
+			if !validFeedbackToken(wake) {
+				wake = ""
+			}
+			claim := questionClaim{Question: id, Token: token(), Wake: wake, Expires: expires}
+			if err := writeJSON(questionClaimPath(s), claim); err != nil {
+				return event, err
+			}
+			next.Claim, next.ClaimExpires, next.Branch, next.ReviewDir = claim.Token, &claim.Expires, s.branch, s.dir
+			return next, nil
 		}
 		return event, nil
 	}
@@ -273,7 +297,11 @@ func agentPresence(s store) (inboxPresence, error) {
 	if err != nil {
 		return presence, err
 	}
-	if activeClaim(r, claim, time.Now()) {
+	code, err := s.readCodeThreads()
+	if err != nil {
+		return presence, err
+	}
+	if activeClaim(r, claim, time.Now()) || code.codePending(claim.Question, time.Now()) {
 		presence.Answering = claim.Question
 	}
 	return presence, nil

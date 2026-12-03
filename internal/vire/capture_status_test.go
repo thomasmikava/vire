@@ -1,6 +1,9 @@
 package vire
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestCapturePhaseMatchesCurrentPlanAndLiveProcess(t *testing.T) {
 	s := newStore(repository{root: t.TempDir()}, "feature")
@@ -20,7 +23,7 @@ func TestCapturePhaseMatchesCurrentPlanAndLiveProcess(t *testing.T) {
 	}
 	check := func(want string) {
 		t.Helper()
-		if got := s.capturePhase(run.Plan, commits); got != want {
+		if got := s.captureRunStatus(run.Plan, commits).Phase; got != want {
 			t.Fatalf("capture phase %q, want %q", got, want)
 		}
 	}
@@ -28,8 +31,8 @@ func TestCapturePhaseMatchesCurrentPlanAndLiveProcess(t *testing.T) {
 	check(captureWaiting)
 	save(captureRunning)
 	check(captureRunning)
-	if s.capturePhase("other-plan", commits) != "" ||
-		s.capturePhase(run.Plan, Commits{MergeBase: commits.MergeBase, Head: "other-head"}) != "" {
+	if s.captureRunStatus("other-plan", commits).Phase != "" ||
+		s.captureRunStatus(run.Plan, Commits{MergeBase: commits.MergeBase, Head: "other-head"}).Phase != "" {
 		t.Fatal("a stale run should not be shown for a new plan or commit")
 	}
 	if err := lock.Close(); err != nil {
@@ -38,6 +41,10 @@ func TestCapturePhaseMatchesCurrentPlanAndLiveProcess(t *testing.T) {
 	check(captureFailed)
 	save(captureWaiting)
 	check("")
+	run.CompletedAt = time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
 	save(captureComplete)
 	check(captureComplete)
+	if got := s.captureRunStatus(run.Plan, commits).CompletedAt; !got.Equal(run.CompletedAt) {
+		t.Fatalf("capture completed at %v, want %v", got, run.CompletedAt)
+	}
 }

@@ -33,10 +33,24 @@ type reviewRegistration struct {
 }
 
 type reviewLink struct {
-	Branch    string    `json:"branch"`
-	Path      string    `json:"path"`
-	SavedAt   time.Time `json:"savedAt"`
-	Reviewing bool      `json:"reviewing,omitempty"`
+	Branch     string    `json:"branch"`
+	Path       string    `json:"path"`
+	SavedAt    time.Time `json:"savedAt"`
+	Reviewing  bool      `json:"reviewing,omitempty"`
+	CodeDrafts int       `json:"codeDrafts,omitempty"`
+	DraftStamp string    `json:"draftStamp"`
+}
+
+type reviewDeletion struct {
+	Drafts map[string]string `json:"drafts"`
+}
+
+var errReviewDeletionChanged = errors.New("The review list or its unsent drafts changed. Close this dialog and open Delete again.")
+var errReviewDeliveryActive = errors.New("Wait for the PR action to finish before deleting this review.")
+
+func codeDraftStamp(state codeThreads) string {
+	data, _ := json.Marshal(state.Drafts)
+	return digest(data)
 }
 
 type repositoryReviews struct {
@@ -107,6 +121,10 @@ func (h reviewHub) cleanReview(ctx context.Context, s store) error {
 }
 
 func (h reviewHub) cleanReviews(ctx context.Context, reviews []store) error {
+	return h.cleanConfirmedReviews(ctx, reviews, nil)
+}
+
+func (h reviewHub) cleanConfirmedReviews(ctx context.Context, reviews []store, confirmed *reviewDeletion) error {
 	targets := make(map[string]store)
 	for _, s := range reviews {
 		targets[s.dir] = s
@@ -123,9 +141,45 @@ func (h reviewHub) cleanReviews(ctx context.Context, reviews []store) error {
 		}
 		for _, lock := range []*flock.Flock{s.lockFile("capture"), s.lockFile("page"), s.lockFile("write"), s.lockFile("capture-plan")} {
 			defer lock.Close()
-			if _, err := lock.TryLockContext(ctx, 30*time.Millisecond); err != nil {
+			locked, err := lock.TryLockContext(ctx, 30*time.Millisecond)
+			if err != nil {
 				return err
 			}
+			if !locked {
+				return context.DeadlineExceeded
+			}
+		}
+	}
+	saved := dirs[:0]
+	for _, dir := range dirs {
+		if confirmed != nil {
+			info, err := os.Stat(filepath.Join(dir, "review.json"))
+			if errors.Is(err, os.ErrNotExist) || err == nil && !info.Mode().IsRegular() {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+		}
+		code, err := targets[dir].readCodeThreads()
+		if err != nil {
+			return err
+		}
+		if code.Job != nil && code.Job.Writing && time.Now().Before(code.Job.Expires) {
+			return errReviewDeliveryActive
+		}
+		if confirmed != nil && confirmed.Drafts[reviewRouteID(targets[dir])] != codeDraftStamp(code) {
+			return errReviewDeletionChanged
+		}
+		saved = append(saved, dir)
+	}
+	if confirmed != nil && len(saved) != 0 && len(confirmed.Drafts) != len(saved) {
+		return errReviewDeletionChanged
+	}
+	dirs = saved
+	for _, dir := range dirs {
+		if err := targets[dir].recoverCaptureWorktrees(ctx, true); err != nil {
+			return err
 		}
 	}
 	for _, dir := range dirs {
@@ -234,9 +288,11 @@ func (h reviewHub) catalog(prefix string) ([]repositoryReviews, error) {
 			if s.draftPath() {
 				label += " · Working tree"
 			}
+			code, _ := s.readCodeThreads()
 			add(locations.forStore(s), &reviewLink{
 				Branch: label, Path: prefix + reviewPath(id), SavedAt: stat.ModTime().UTC(),
-				Reviewing: h.isReviewing(s, now),
+				Reviewing: h.isReviewing(s, now), CodeDrafts: len(code.Drafts),
+				DraftStamp: codeDraftStamp(code),
 			})
 		}
 	}
@@ -326,6 +382,9 @@ func openReview(ctx context.Context, s store, noOpen bool, activity string, out 
 	id, err := hub.register(s)
 	if err != nil {
 		return err
+	}
+	if err := s.recoverIdleCaptureWorktrees(ctx); err != nil {
+		fmt.Fprintln(os.Stderr, "Vire screenshot cleanup:", err)
 	}
 	base, err := hub.ensureServing(ctx)
 	if err != nil {
@@ -553,6 +612,23 @@ func (h reviewHub) serve(ctx context.Context) error {
 		defer close(wakesStopped)
 		h.watchAgentConnections(ctx)
 	}()
+	recoveryStopped := make(chan struct{})
+	go func() {
+		defer close(recoveryStopped)
+		reviews, err := h.registeredReviews()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Vire screenshot cleanup:", err)
+			return
+		}
+		for _, s := range reviews {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := s.recoverIdleCaptureWorktrees(ctx); err != nil {
+				fmt.Fprintln(os.Stderr, "Vire screenshot cleanup:", err)
+			}
+		}
+	}()
 	stopped := make(chan struct{})
 	go func() {
 		<-ctx.Done()
@@ -565,6 +641,7 @@ func (h reviewHub) serve(ctx context.Context) error {
 	cancel()
 	<-stopped
 	<-wakesStopped
+	<-recoveryStopped
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
@@ -580,7 +657,8 @@ func publicPageAsset(path string) (string, bool) {
 		path = "/" + resource
 	}
 	switch path {
-	case "/", "/app.js", "/style.css", "/code-review.js", "/" + reviewFontAsset, "/" + reviewSyntaxAsset:
+	case "/", "/app.js", "/style.css", "/code-review.js", "/code-threads.js", "/" + flowStyleAsset, "/" + flowScriptAsset,
+		"/" + reviewDOMAsset, "/" + reviewFontAsset, "/" + reviewSyntaxAsset:
 		return path[1:], true
 	default:
 		return "", false
@@ -649,7 +727,8 @@ func (h reviewHub) handler(host, key string, stop func()) http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(groups)
-		case "", "app.js", "style.css", "code-review.js", reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense:
+		case "", "app.js", "style.css", "code-review.js", "code-threads.js", flowStyleAsset, flowScriptAsset, reviewDOMAsset,
+			reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense:
 			servePageAsset(w, r, path)
 		default:
 			http.NotFound(w, r)
@@ -670,15 +749,5 @@ func (h reviewHub) serveReviewDeletion(w http.ResponseWriter, r *http.Request, i
 		http.Error(w, "Vire could not find the saved review.", http.StatusBadRequest)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-	defer cancel()
-	if err := h.cleanReview(ctx, s); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
-			http.Error(w, "This review is busy. Try again when the current operation finishes.", http.StatusConflict)
-		} else {
-			http.Error(w, "Vire could not delete this review.", http.StatusInternalServerError)
-		}
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	h.serveReviewSetDeletion(w, r, []store{s})
 }

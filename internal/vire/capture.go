@@ -120,6 +120,14 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 		_, err = fmt.Fprintln(out, "Permission saved. Vire can now run both versions.")
 		return err
 	}
+	lock, err := s.lock("capture")
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := s.recoverCaptureWorktrees(ctx, false); err != nil {
+		return err
+	}
 	if len(pendingCaptureScenarios(r, scenarios, c, plan, hub.captureReadiness(s, r, project, projectHash).Missing)) == 0 {
 		_, err = fmt.Fprintln(out, "Capture is up to date.")
 		return err
@@ -131,11 +139,6 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 		}
 		return fmt.Errorf("capture plan needs reviewer approval. Open vire review%s and choose Allow Vire to run, or use vire capture approve%s in a terminal", flag, flag)
 	}
-	lock, err := s.lock("capture")
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
 	run := captureRun{Plan: plan.ID, Base: r.Commits.MergeBase, Head: r.Commits.Head}
 	defer func() {
 		switch run.Phase {
@@ -267,9 +270,11 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 	if err != nil {
 		return err
 	}
-	run.Phase = captureComplete
 	if slices.ContainsFunc(evidence, func(e Evidence) bool { return e.Status != "verified" || e.Flaky }) {
 		run.Phase = captureFailed
+	} else {
+		run.Phase = captureComplete
+		run.CompletedAt = time.Now().UTC()
 	}
 	if err := s.saveCaptureRun(run); err != nil {
 		return err
@@ -632,7 +637,7 @@ type sideResult struct {
 }
 
 func captureSide(ctx context.Context, s store, commit, imageID, seed string, job captureJob) ([]result, error) {
-	root := filepath.Join(s.dir, "w")
+	root := s.captureWorktreeRoot()
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
@@ -652,10 +657,16 @@ func captureSide(ctx context.Context, s store, commit, imageID, seed string, job
 		defer os.Remove(archive)
 		args = append(args, "--mount", "type=bind,src="+archive+",dst=/revision.tar,readonly")
 	} else {
-		if _, err := s.repo.git("-c", "core.hooksPath="+os.DevNull, "worktree", "add", "--detach", "--", checkout, commit); err != nil {
+		if err := s.createCaptureWorktree(ctx, checkout, commit); err != nil {
 			return nil, err
 		}
-		defer s.repo.git("worktree", "remove", "--force", "--", checkout)
+		defer func() {
+			cleanup, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+			defer cancel()
+			if err := s.removeCaptureWorktree(cleanup, checkout); err != nil {
+				fmt.Fprintln(os.Stderr, "Vire screenshot cleanup:", err)
+			}
+		}()
 		args = append(args, "--mount", "type=bind,src="+checkout+",dst=/project")
 	}
 	container := "vire-" + name

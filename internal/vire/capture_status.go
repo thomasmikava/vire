@@ -3,6 +3,7 @@ package vire
 import (
 	"os"
 	"path/filepath"
+	"time"
 )
 
 const (
@@ -13,10 +14,11 @@ const (
 )
 
 type captureRun struct {
-	Plan  string `json:"plan"`
-	Base  string `json:"base"`
-	Head  string `json:"head"`
-	Phase string `json:"phase"`
+	Plan        string    `json:"plan"`
+	Base        string    `json:"base"`
+	Head        string    `json:"head"`
+	Phase       string    `json:"phase"`
+	CompletedAt time.Time `json:"completedAt,omitzero"`
 }
 
 func (r captureRun) active() bool {
@@ -27,7 +29,7 @@ func (s store) saveCaptureRun(run captureRun) error {
 	return writeJSON(filepath.Join(s.dir, "capture-run.json"), run)
 }
 
-func (s store) capturePhase(plan string, commits Commits) string {
+func (s store) captureRunStatus(plan string, commits Commits) captureRun {
 	read := func() captureRun {
 		var run captureRun
 		f, err := os.Open(filepath.Join(s.dir, "capture-run.json"))
@@ -42,33 +44,33 @@ func (s store) capturePhase(plan string, commits Commits) string {
 	}
 	run := read()
 	if !run.active() {
-		return run.Phase
+		return run
 	}
 	lock := s.lockFile("capture")
 	defer lock.Close()
 	free, err := lock.TryLock()
 	if err != nil {
-		return ""
+		return captureRun{}
 	}
 	if !free {
-		return run.Phase
+		return run
 	}
 	// Read again in case capture finished between the first read and the lock.
 	switch run = read(); run.Phase {
 	case captureWaiting:
-		return ""
+		run.Phase = ""
 	case captureRunning:
-		return captureFailed
-	default:
-		return run.Phase
+		run.Phase = captureFailed
 	}
+	return run
 }
 
 type capturePlanView struct {
 	capturePermission
-	Phase       string `json:"phase,omitempty"`
-	NeedsRun    bool   `json:"needsRun"`
-	Screenshots bool   `json:"screenshots,omitempty"`
+	Phase       string    `json:"phase,omitempty"`
+	CompletedAt time.Time `json:"completedAt,omitzero"`
+	NeedsRun    bool      `json:"needsRun"`
+	Screenshots bool      `json:"screenshots,omitempty"`
 }
 
 func (h reviewHub) capturePlanView(s store, plan capturePlan) capturePlanView {
@@ -101,7 +103,8 @@ func (h reviewHub) capturePlanView(s store, plan capturePlan) capturePlanView {
 	}
 	view.capturePermission = h.capturePermission(s, plan, true)
 	view.Setup = nil
-	view.Phase = s.capturePhase(plan.ID, review.Commits)
+	run := s.captureRunStatus(plan.ID, review.Commits)
+	view.Phase, view.CompletedAt = run.Phase, run.CompletedAt
 	view.NeedsRun = len(pendingCaptureScenarios(review, scenarios, config, plan, h.captureReadiness(s, review, project, projectHash).Missing)) > 0
 	for _, scenario := range scenarios {
 		if scenario.Kind == "web" {

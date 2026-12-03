@@ -58,10 +58,10 @@ func TestReviewCatalogGroupsExternalWorktreesAndScopesActions(t *testing.T) {
 	key := token()
 	prefix := "/" + key + "/"
 	handler := hub.handler(host, key, func() {})
-	request := func(method, path, source string, status int) string {
+	request := func(method, path, source string, status int, body ...string) string {
 		t.Helper()
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest(method, origin+path, nil)
+		r := httptest.NewRequest(method, origin+path, strings.NewReader(strings.Join(body, "")))
 		r.Header.Set("Origin", source)
 		r.Header.Set("Content-Type", "application/json")
 		handler.ServeHTTP(w, r)
@@ -96,7 +96,7 @@ func TestReviewCatalogGroupsExternalWorktreesAndScopesActions(t *testing.T) {
 		t.Fatalf("got checkout path %q, want %q", got, worktree.checkout)
 	}
 	request(http.MethodPost, prefix+worktreeURL+"delete-reviews", "https://example.test", http.StatusForbidden)
-	request(http.MethodPost, prefix+worktreeURL+"delete-reviews", origin, http.StatusNoContent)
+	request(http.MethodPost, prefix+worktreeURL+"delete-reviews", origin, http.StatusNoContent, testReviewDeletionBody(t, linked, working))
 	for _, s := range []store{linked, working} {
 		if _, err := os.Stat(s.dir); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("the selected worktree still has review data: %v", err)

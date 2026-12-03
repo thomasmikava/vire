@@ -1,7 +1,9 @@
 "use strict";
 
+const { arr, el, svg, fill, icon, btn, tag, screenshotExpandIcon } = VireDOM;
+const { createDiagram, positionFlowLabels, stepTitle, renderStepDetails, narrowFlow, FLOW_ZOOM_MIN, FLOW_ZOOM_MAX } = VireFlow;
+
 const $ = id => document.getElementById(id);
-const SVGNS = "http://www.w3.org/2000/svg";
 const staticReview = Boolean(window.VIRE_REVIEW);
 const reloaded = performance.getEntriesByType("navigation")[0]?.type === "reload";
 const keyPath = /^\/([a-f0-9]{36})\//;
@@ -10,44 +12,9 @@ const reviewsHome = !staticReview && reviewPagePath === "/";
 const reviewsRoot = staticReview ? null : reviewRootURL();
 const reviewBase = reviewsRoot && new URL(reviewPagePath.slice(1), reviewsRoot);
 const cleanReviewLinks = location.pathname === reviewPagePath;
-const arr = value => value || [];
 const KINDS = ["finding", "behavior", "decision", "data", "state", "architecture", "not-verified"];
 const KIND_LABEL = { finding: "Finding", behavior: "Behavior", decision: "Decision", data: "Data", state: "State", architecture: "Architecture", "not-verified": "Not verified" };
 const STATES = ["empty", "loading", "error", "no permission", "very long text", "many items", "narrow width", "other languages", "right-to-left"];
-const PATH = {
-  approve: "M4.5 10.5l3.6 3.6L15.5 6.5",
-  question: "M7.2 7.4a2.9 2.9 0 1 1 4 2.7c-.8.4-1.2.9-1.2 1.8v.4M10 15.6v.1",
-  change: "M12.6 4.4l3 3L7.3 15.7H4.3v-3z",
-  flag: "M5 17.5V3M5 3.5h9.5l-2 3.6 2 3.6H5",
-  warning: "M9 3.8 2.7 14.7a1.2 1.2 0 0 0 1 1.8h12.6a1.2 1.2 0 0 0 1-1.8L11 3.8a1.2 1.2 0 0 0-2 0zM10 8v3m0 2.6v.1",
-  clock: "M10 3a7 7 0 1 0 0 14a7 7 0 1 0 0-14M10 6.5V10l2.5 2",
-  left: "M12.5 5l-5 5 5 5",
-  right: "M7.5 5l5 5-5 5",
-  down: "M5 7.5l5 5 5-5",
-  arrow: "M4 10h12M11 5l5 5-5 5",
-  external: "M11 3h6v6M17 3l-8 8M8 5H4v11h11v-4",
-  square: "M4 4h12v12H4z",
-  search: "M12.5 12.5 17 17M14 8.5a5.5 5.5 0 1 1-11 0 5.5 5.5 0 0 1 11 0Z",
-  close: "M5 5l10 10M15 5 5 15",
-  more: "M5 10h.01M10 10h.01M15 10h.01",
-  trash: "M3 5.5h14M7.5 5.5v-2h5v2M5.5 5.5l.8 11h7.4l.8-11M8.5 9v4m3-4v4",
-  edit: "M3.5 16.5l.8-3.8 9.2-9.2 3 3-9.2 9.2zM12 5l3 3",
-  folder: "M2.5 5.5h5.3l1.6 2h8.1v8h-15z",
-  summary: "M2 7.5h4.5v5H2zM13.5 3h4.5v5h-4.5zM13.5 12h4.5v5h-4.5zM6.5 10h3.5M10 5.5v9M10 5.5h3.5M10 14.5h3.5",
-  full: "M3 8V3h5M17 8V3h-5M3 12v5h5M17 12v5h-5",
-  exitFull: "M8 3v5H3M12 3v5h5M8 17v-5H3M12 17v-5h5",
-  api: "M7 6l-4 4 4 4M13 6l4 4-4 4",
-  data: "M4 5.5c0-1.4 2.7-2.5 6-2.5s6 1.1 6 2.5v9c0 1.4-2.7 2.5-6 2.5s-6-1.1-6-2.5zM4 5.5c0 1.4 2.7 2.5 6 2.5s6-1.1 6-2.5",
-  message: "M3 5h14v9H8l-4 3v-3H3z",
-  notes: "M4 3h12v10l-4 4H4zM12 17v-4h4M7 7h6M7 10h6",
-  copy: "M7 7h10v10H7zM13 4V3H3v10h1",
-  other: "M10 5v10M5 10h10",
-  flow: "M3 6h6v8H3zM11 10h6M14 7l3 3-3 3",
-  menu: "M4 6h12M4 10h12M4 14h12",
-  swap: "M7 6l-4 4 4 4M13 6l4 4-4 4",
-  sun: "M10 2v2m0 12v2M2 10h2m12 0h2M4.3 4.3l1.4 1.4m8.6 8.6 1.4 1.4m0-11.4-1.4 1.4m-8.6 8.6-1.4 1.4M13.5 10a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0Z",
-  moon: "M17 11.6A7.2 7.2 0 0 1 8.4 3a7.2 7.2 0 1 0 8.6 8.6Z"
-};
 const TONE = { approve: "var(--approval-fill)", question: "var(--question-fill)", change: "var(--change-fill)",
   "request-fix": "var(--change-fill)", "accept-risk": "var(--approval-fill)" };
 const WORD = { approve: "Approved", question: "Question posted", change: "Change requested",
@@ -55,17 +22,7 @@ const WORD = { approve: "Approved", question: "Question posted", change: "Change
 const ACTION = { approve: "approve", question: "question", change: "suggest", "request-fix": "request-fix", "accept-risk": "accept-risk" };
 const VERDICT = { approve: "approve", question: "question", suggest: "change", "request-fix": "request-fix", "accept-risk": "accept-risk" };
 const FINDING_DECISIONS = new Set(["request-fix", "accept-risk"]);
-const STATUS_WORD = { new: "New", changed: "Changed", same: "Same" };
 const EFFECT_WORD = { api: "API", data: "Data", message: "Message", other: "Effect" };
-
-// Layout of the flow canvas, in CSS pixels.
-const NODE_W = 160, PILL_W = 92, GAP = 96, MAIN_H = 124, SIDE_H = 110, ROW_GAP = 48, FLOW_PADDING = 28;
-const PORT_OFFSETS = [0, -20, 20, -38, 38];
-const TURN_COST = 48;
-const FLOW_ZOOM_MIN = 80, FLOW_ZOOM_MAX = 200, FLOW_ZOOM_STEP = 10;
-const FLOW_LABEL_GAP = 7;
-const flowLabelLayouts = new WeakMap();
-const narrowFlow = window.matchMedia("(max-width: 620px)");
 
 const S = {
   view: "summary", changes: false, frame: new Map(), fullText: new Set(), flowZoom: new Map(), mode: "pair", swipe: 50, showEarlier: false, details: false, railOpen: false,
@@ -97,44 +54,6 @@ function reviewResource(path) {
   return reviewBase ? new URL(path, reviewBase) : path;
 }
 
-function el(tag, attrs, ...children) {
-  const node = document.createElement(tag);
-  setAttrs(node, attrs);
-  append(node, children);
-  return node;
-}
-function svg(tag, attrs, ...children) {
-  const node = document.createElementNS(SVGNS, tag);
-  setAttrs(node, attrs);
-  append(node, children);
-  return node;
-}
-function setAttrs(node, attrs) {
-  for (const [key, value] of Object.entries(attrs || {})) {
-    if (value === undefined || value === null || value === false) continue;
-    if (key === "class") node.setAttribute("class", value);
-    else if (key === "style") Object.assign(node.style, value);
-    else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
-    else node.setAttribute(key, value === true ? "" : value);
-  }
-}
-function append(node, children) {
-  for (const child of children.flat(Infinity)) {
-    if (child === undefined || child === null || child === false || child === "" || child === 0) continue;
-    node.append(child);
-  }
-}
-function fill(node, ...children) {
-  node.replaceChildren();
-  append(node, children);
-}
-function icon(name, size = 16, width = 2, attrs) {
-  return svg("svg", { width: size, height: size, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor",
-    "stroke-width": width, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", ...attrs },
-  svg("path", { d: PATH[name] }));
-}
-const btn = (label, run, attrs) => el("button", { type: "button", class: "btn", ...attrs, onclick: run }, label);
-const tag = (status, text) => el("span", { class: "tag " + status }, text || STATUS_WORD[status] || status);
 const clamp = v => Math.min(1, Math.max(0, v));
 
 function closeDialogButton(dialog, attrs) {
@@ -253,16 +172,21 @@ async function readLiveReview() {
   const [plan, agent] = await Promise.all([fetch(reviewResource("plan")), fetch(reviewResource("agent"))]);
   if (plan.ok) {
     const next = await plan.json();
-    if (next.phase === "complete" && next.id && next.id === planState?.id && planState.phase !== "complete") {
+    if (next.phase === "complete" && next.id && next.id === planState?.id &&
+        (planState.phase !== "complete" || planState.completedAt !== next.completedAt)) {
       captureCompletedItem = S.view;
     }
     if (JSON.stringify(next) !== JSON.stringify(planState)) { planState = next; changed = true; }
   }
   if (agent.ok) {
     const next = await agent.json();
-    if (JSON.stringify(next) !== JSON.stringify(agentState)) { agentState = next; changed = true; }
+    if (JSON.stringify(next) !== JSON.stringify(agentState)) {
+      agentState = next; changed = true;
+      if (codeDraftDialog?.open) codeDraftDialog.dispatchEvent(new Event(codeThreadChange));
+    }
   }
   if (changed) renderReviewUpdate();
+  if (S.code || itemCodeModal || codeCommentsDialog?.open || codeDraftDialog?.open) refreshCodeThreads().catch(() => {});
   if (firstRender) revealInitialReviewLocation();
 }
 
@@ -345,7 +269,7 @@ function feedbackDeliveryHint() {
   if (agentState.reviewer === "queued" || agentState.reviewer === "preparing") return "The agent will pick up feedback after the review is ready.";
   return "Vire will notify the agent when you send this.";
 }
-function agentConnectionPrompt({ pending = 0, composing = false, lines = false } = {}) {
+function agentConnectionPrompt({ pending = 0, composing = false, lines = false, code = false } = {}) {
   if (agentState.listening || agentState.answering || (agentState.wake && agentState.wake !== "failed")) return null;
   const preparationFailed = agentState.reviewer === "failed";
   const branch = JSON.stringify(review.branch);
@@ -354,10 +278,10 @@ function agentConnectionPrompt({ pending = 0, composing = false, lines = false }
     " in this repo. Use the Vire review skill to finish preparing the review and connect a follow-up agent." :
     "Connect to the " + task + " for branch " + branch +
     " in this repo. Follow “Connect a separate agent for web feedback” in the Vire review skill to pick up " +
-    (lines ? "the saved request to find exact lines using vire inbox." : "saved questions and change requests.")) +
+    (code ? "inline code questions and PR actions using the Vire feedback skill." : lines ? "the saved request to find exact lines using vire inbox." : "saved questions and change requests.")) +
     (review.working ? " Use --working for the Vire commands." : "");
   const preview = el("p", { class: "agent-prompt-text" }, prompt);
-  const compact = composing || lines;
+  const compact = composing || lines || code;
   const details = compact && el("details", { class: "agent-prompt-preview" }, el("summary", {}, "View prompt"), preview);
   const copyLabel = [icon("copy", 16, 1.7), "Copy prompt"];
   let copyTimer;
@@ -388,7 +312,7 @@ function agentConnectionPrompt({ pending = 0, composing = false, lines = false }
     composing ? "Paste the copied prompt into this project’s AI chat." :
       "Copy the prompt, then paste it into the AI chat for this project. Replies appear in Vire.";
   const title = preparationFailed ? "Background reviewer paused" : agentState.wake === "failed" ? "Reconnect your AI agent" : "Connect your AI agent";
-  const headingID = lines ? "line-agent-prompt-title" : "agent-prompt-title";
+  const headingID = code ? "code-agent-prompt-title" : lines ? "line-agent-prompt-title" : "agent-prompt-title";
   return el("section", { class: "agent-prompt" + (compact ? " compact" : ""), "aria-labelledby": headingID },
     el("div", { class: "agent-prompt-heading" }, el("span", { class: "agent-prompt-icon" }, icon("message", 18, 1.8)),
       el("div", {}, el(pending || preparationFailed ? "h2" : "h3", { id: headingID }, title),
@@ -466,283 +390,6 @@ function stepInfo(j, step) {
   else if (arr(step.cards).length || effects.length) status = "changed";
   else status = "same";
   return { step, shots, effects, findings, findingCue, status, reviewItems, otherOutcomes, linked, noShot: !j.map && status !== "same" && !shots.length };
-}
-
-function layout(j, compact = false) {
-  const info = new Map(arr(j.steps).map(step => [step.id, stepInfo(j, step)]));
-  const next = new Map(), prev = new Map();
-  for (const m of arr(j.moves)) if (m.main) { next.set(m.from, m.to); prev.set(m.to, m.from); }
-  const first = arr(j.steps).find(s => next.has(s.id) && !prev.has(s.id)) || j.steps[0];
-  const chain = [];
-  for (let id = first.id; id && !chain.includes(id); id = next.get(id)) chain.push(id);
-
-  // Two or more unchanged steps in a row fold into one pill so the changes stand out.
-  const foldable = id => {
-    const i = info.get(id);
-    return i.status === "same" && !i.effects.length && !arr(i.step.cards).length && !i.step.journey &&
-      !arr(j.moves).some(m => !m.main && (m.from === id || m.to === id));
-  };
-  const nodes = [], owner = new Map(), byId = new Map(), cells = new Map();
-  const cell = (r, c) => r + "," + c;
-  const place = (node, row, col) => {
-    Object.assign(node, { row, col });
-    nodes.push(node);
-    byId.set(node.id, node);
-    cells.set(cell(row, col), "node");
-  };
-  for (let i = 0; i < chain.length;) {
-    let k = i;
-    while (k < chain.length && foldable(chain[k])) k++;
-    if (k - i >= 2) {
-      const members = chain.slice(i, k);
-      const id = "fold:" + members[0];
-      members.forEach(m => owner.set(m, id));
-      place({ id, pill: true, members }, 0, nodes.length);
-      i = k;
-    } else {
-      owner.set(chain[i], chain[i]);
-      place({ id: chain[i], info: info.get(chain[i]) }, 0, nodes.length);
-      i++;
-    }
-  }
-  const lastRow = () => Math.max(0, ...nodes.map(n => n.row));
-  // Side paths go in rows below, starting one column right of the step they leave.
-  const branch = (id, from) => {
-    const node = { id, info: info.get(id) };
-    owner.set(id, id);
-    if (from.row > 0 && !cells.has(cell(from.row, from.col + 1))) return place(node, from.row, from.col + 1);
-    for (let r = from.row + 1; r <= lastRow() + 1; r++) {
-      if (cells.has(cell(r, from.col + 1))) continue;
-      let open = true;
-      for (let k = from.row + 1; k <= r; k++) if (cells.get(cell(k, from.col)) === "node") open = false;
-      if (!open) break;
-      for (let k = from.row + 1; k <= r; k++) cells.set(cell(k, from.col), "line");
-      return place(node, r, from.col + 1);
-    }
-    return place(node, lastRow() + 1, from.col + 1);
-  };
-  const moves = [];
-  for (const m of arr(j.moves)) {
-    const a = owner.get(m.from) || m.from, b = owner.get(m.to) || m.to;
-    if (a !== b) moves.push({ ...m, a, b });
-  }
-  for (let grew = true; grew;) {
-    grew = false;
-    for (const m of moves) {
-      m.a = owner.get(m.from) || m.from;
-      m.b = owner.get(m.to) || m.to;
-      if (byId.has(m.a) && !byId.has(m.b)) { branch(m.b, byId.get(m.a)); grew = true; }
-    }
-  }
-  let col = 0, row = 0;
-  for (const step of arr(j.steps)) {
-    if (owner.has(step.id)) continue;
-    if (!col) row = lastRow() + 1;
-    owner.set(step.id, step.id);
-    place({ id: step.id, info: info.get(step.id) }, row, col++);
-  }
-  for (const m of moves) { m.a = owner.get(m.from); m.b = owner.get(m.to); }
-  const seen = new Set();
-  const links = [...moves.filter(m => m.main), ...moves.filter(m => !m.main)].filter(m => {
-    const id = JSON.stringify([m.a, m.b, m.label]);
-    if (m.a === m.b || seen.has(id)) return false;
-    seen.add(id);
-    return true;
-  });
-  if (compact) return { nodes, byId, edges: links };
-
-  const cols = Math.max(...nodes.map(n => n.col)) + 1;
-  const colW = Array.from({ length: cols }, (_, c) => Math.max(PILL_W, ...nodes.filter(n => n.col === c).map(n => n.pill ? PILL_W : NODE_W)));
-  const colX = [];
-  let x = FLOW_PADDING;
-  for (let c = 0; c < cols; c++) { colX.push(x); x += colW[c] + GAP; }
-  const width = x - GAP + FLOW_PADDING;
-
-  const rowHeights = Array.from({ length: lastRow() + 1 }, (_, r) => r === 0 ? MAIN_H : SIDE_H);
-  const probes = [];
-  for (const n of nodes) {
-    if (n.pill) continue;
-    n.content = flowNodeContent(n.info);
-    probes.push([n, el("button", { class: "fnode", style: { width: NODE_W + "px" }, type: "button", tabindex: "-1" }, n.content)]);
-  }
-  const measure = el("div", { class: "flow-measurements", "aria-hidden": "true", inert: true }, probes.map(([, probe]) => probe));
-  document.body.append(measure);
-  for (const [n, probe] of probes) rowHeights[n.row] = Math.max(rowHeights[n.row], probe.offsetHeight + 1);
-  measure.remove();
-  let y = FLOW_PADDING;
-  const rowY = rowHeights.map(h => { const top = y; y += h + ROW_GAP; return top; });
-  const height = y - ROW_GAP + FLOW_PADDING;
-  for (const n of nodes) {
-    n.x = colX[n.col];
-    n.w = n.pill ? PILL_W : NODE_W;
-    n.h = n.pill ? 56 : rowHeights[n.row];
-    n.y = rowY[n.row] + (rowHeights[n.row] - n.h) / 2;
-  }
-
-  const gutters = [9, width - 9];
-  for (let c = 1; c < cols; c++) gutters.push(colX[c] - GAP * .25, colX[c] - GAP * .5, colX[c] - GAP * .75);
-  const edges = [], occupied = [];
-  const horizontal = (n, side, offset = 0) => [n.x + (side > 0 ? n.w : 0), n.y + n.h / 2 + offset];
-  const vertical = (n, side, offset = 0) => [n.x + n.w / 2 + offset, n.y + (side > 0 ? n.h : 0)];
-  for (const m of links) {
-    const a = byId.get(m.a), b = byId.get(m.b);
-    let best, bestCost = Infinity;
-    const consider = (points, portCost = 0) => {
-      const pts = points.filter(([x, y], i) => !i || x !== points[i - 1][0] || y !== points[i - 1][1]);
-      const segments = pts.slice(1).map((end, i) => flowSegment(pts[i], end));
-      const len = s => s.hi - s.lo;
-      let cost = segments.reduce((sum, s) => sum + len(s), portCost + (segments.length - 1) * TURN_COST);
-      if (cost >= bestCost) return;
-      for (const [i, s] of segments.entries()) {
-        if (nodes.some(n => !(i === 0 && n === a) && !(i === segments.length - 1 && n === b) && segmentHitsNode(s, n))) return;
-        // A crossing can be unavoidable, but following the same line hides direction.
-        for (const other of occupied) {
-          if (other.horizontal === s.horizontal) {
-            if (Math.abs(s.track - other.track) < 12 && s.lo < other.hi && s.hi > other.lo) cost += 1600;
-          } else if (s.lo < other.track && s.hi > other.track && other.lo < s.track && other.hi > s.track) cost += 120;
-        }
-      }
-      if (cost >= bestCost) return;
-      const longest = segments.reduce((best, s) => len(s) > len(best) ? s : best);
-      const across = segments.filter(s => s.horizontal && len(s) >= 70).sort((p, q) => len(q) - len(p))[0];
-      best = { pts, segments, label: flowLabelAnchor(across || longest) };
-      bestCost = cost;
-    };
-
-    if (m.main) consider([horizontal(a, 1), horizontal(b, -1)]);
-    if (!best || bestCost > GAP) {
-      const right = Math.sign(b.col - a.col), down = Math.sign(b.row - a.row);
-      for (const p of PORT_OFFSETS) {
-        if (!down) consider([horizontal(a, right, p), horizontal(b, -right, p)], Math.abs(p));
-        if (!right) consider([vertical(a, down, p), vertical(b, -down, p)], Math.abs(p));
-        for (const q of PORT_OFFSETS) {
-          const portCost = (Math.abs(p) + Math.abs(q)) * .4;
-          if (down && right) {
-            const start = down > 0 ? vertical(a, 1, p) : horizontal(a, right, p);
-            const end = down > 0 ? horizontal(b, -right, q) : vertical(b, 1, q);
-            consider([start, down > 0 ? [start[0], end[1]] : [end[0], start[1]], end], portCost);
-          }
-          for (const gutter of gutters) {
-            const start = horizontal(a, Math.sign(gutter - a.x), p), end = horizontal(b, Math.sign(gutter - b.x), q);
-            if (start[1] !== end[1]) consider([start, [gutter, start[1]], [gutter, end[1]], end], portCost);
-          }
-          // Leave each card above or below its row before using a column gutter.
-          for (const side of [-1, 1]) {
-            const start = vertical(a, side, p), end = vertical(b, down ? -side : side, q);
-            const fromY = start[1] + side * 18, toY = end[1] + (down ? -side : side) * 18;
-            if (fromY === toY) consider([start, [start[0], fromY], [end[0], toY], end], portCost);
-            else for (const gutter of gutters) {
-              consider([start, [start[0], fromY], [gutter, fromY], [gutter, toY], [end[0], toY], end], portCost);
-            }
-          }
-        }
-      }
-    }
-    occupied.push(...best.segments);
-    const back = b.row < a.row || (b.row === a.row && b.col < a.col);
-    edges.push({ a: m.a, b: m.b, label: m.label, main: m.main, pts: best.pts, lab: best.label, dashed: !m.main && back });
-  }
-  return { nodes, edges, segments: occupied, width, height, byId };
-}
-
-function flowSegment([x, y], [endX, endY]) {
-  const horizontal = y === endY;
-  const start = horizontal ? x : y, end = horizontal ? endX : endY;
-  return { horizontal, track: horizontal ? y : x, lo: Math.min(start, end), hi: Math.max(start, end) };
-}
-
-function segmentHitsNode(s, node) {
-  const margin = 6;
-  const [x, y, w, h] = s.horizontal ? [node.x, node.y, node.w, node.h] : [node.y, node.x, node.h, node.w];
-  return s.track > y - margin && s.track < y + h + margin && s.lo < x + w + margin && s.hi > x - margin;
-}
-
-function flowLabelAnchor(s) {
-  const center = (s.lo + s.hi) / 2;
-  return { x: s.horizontal ? center : s.track, y: s.horizontal ? s.track : center,
-    horizontal: s.horizontal, w: s.horizontal ? Math.min(148, s.hi - s.lo - 2 * FLOW_LABEL_GAP) : 132 };
-}
-
-function edgeLabelPosition(anchor, w, h, reserved, segments, width, height) {
-  const gap = FLOW_LABEL_GAP;
-  const preferred = anchor.horizontal ? { x: anchor.x - w / 2, y: anchor.y - h - gap } : { x: anchor.x + gap, y: anchor.y - h / 2 };
-  const opposite = anchor.horizontal ? { x: preferred.x, y: anchor.y + gap } : { x: anchor.x - w - gap, y: preferred.y };
-  const xs = [preferred.x, opposite.x, 0, width - w];
-  const ys = [preferred.y, opposite.y, 0, height - h];
-  for (const box of reserved) {
-    xs.push(box.x - w - gap, box.x + box.w + gap);
-    ys.push(box.y - h - gap, box.y + box.h + gap);
-  }
-  const xLimit = Math.max(0, width - w);
-  let best = { x: Math.max(0, Math.min(preferred.x, xLimit)), y: height + gap, w, h };
-  let bestScore = Infinity;
-  const distance = (x, y, point) => Math.abs(x - point.x) + Math.abs(y - point.y);
-  for (const x of new Set(xs.map(x => Math.max(0, Math.min(x, xLimit))))) {
-    for (const y of new Set(ys.map(y => Math.max(0, Math.min(y, height - h))))) {
-      if (y + h > height) continue;
-      const crossesEdge = anchor.horizontal ? y + h > anchor.y - gap && y < anchor.y + gap :
-        x + w > anchor.x - gap && x < anchor.x + gap;
-      if (crossesEdge) continue;
-      let score = Math.min(distance(x, y, preferred), distance(x, y, opposite) + 1);
-      if (score >= bestScore) continue;
-      if (reserved.some(box => x < box.x + box.w + gap && x + w + gap > box.x &&
-        y < box.y + box.h + gap && y + h + gap > box.y)) continue;
-      const box = { x, y, w, h };
-      if (segments.some(s => segmentHitsNode(s, box))) score += 100;
-      if (score >= bestScore) continue;
-      best = box;
-      bestScore = score;
-    }
-  }
-  return best;
-}
-
-function positionFlowLabels(board) {
-  const canvas = board.firstElementChild;
-  const layout = flowLabelLayouts.get(canvas);
-  if (!layout?.labels.length) return;
-  const { labels, leaders, lay } = layout;
-  const sizes = labels.map(({ node, anchor, color }) => ({ node, anchor, color, w: node.offsetWidth, h: node.offsetHeight }));
-  const reserved = [...lay.nodes];
-  const leaderLines = [];
-  let height = lay.height;
-  for (const { node, anchor, color, w, h } of sizes) {
-    const box = edgeLabelPosition(anchor, w, h, reserved, lay.segments, lay.width, height);
-    node.style.left = box.x + "px";
-    node.style.top = box.y + "px";
-    reserved.push(box);
-    if (box.y + h > height) height = box.y + h + FLOW_LABEL_GAP;
-    const x = Math.max(box.x, Math.min(box.x + w, anchor.x));
-    const y = Math.max(box.y, Math.min(box.y + h, anchor.y));
-    if (Math.hypot(x - anchor.x, y - anchor.y) > FLOW_LABEL_GAP + 3)
-      leaderLines.push(svg("line", { x1: anchor.x, y1: anchor.y, x2: x, y2: y, stroke: color, "stroke-dasharray": "2 2" }));
-  }
-  fill(leaders, leaderLines);
-  canvas.style.height = height + "px";
-  board.style.setProperty("--flow-canvas-height", height + "px");
-}
-
-const round1 = v => Math.round(v * 10) / 10;
-// An orthogonal path with rounded corners and an arrowhead at the end.
-function route(points) {
-  const p = points.filter((pt, i) => i === 0 || pt[0] !== points[i - 1][0] || pt[1] !== points[i - 1][1]).map(pt => pt.slice());
-  const n = p.length;
-  const [ax, ay] = p[n - 2], [bx, by] = p[n - 1];
-  const len = Math.hypot(bx - ax, by - ay) || 1, ux = (bx - ax) / len, uy = (by - ay) / len;
-  p[n - 1] = [bx - ux * 7, by - uy * 7];
-  let d = "M" + round1(p[0][0]) + " " + round1(p[0][1]);
-  for (let i = 1; i < n - 1; i++) {
-    const [px, py] = p[i - 1], [cx, cy] = p[i], [qx, qy] = p[i + 1];
-    const l1 = Math.hypot(cx - px, cy - py) || 1, l2 = Math.hypot(qx - cx, qy - cy) || 1;
-    const r = Math.min(12, l1 / 2, l2 / 2);
-    d += " L" + round1(cx - (cx - px) / l1 * r) + " " + round1(cy - (cy - py) / l1 * r) + " Q" + round1(cx) + " " + round1(cy) +
-      " " + round1(cx + (qx - cx) / l2 * r) + " " + round1(cy + (qy - cy) / l2 * r);
-  }
-  d += " L" + round1(p[n - 1][0]) + " " + round1(p[n - 1][1]);
-  const hx = bx - ux * 8, hy = by - uy * 8;
-  const head = "M" + round1(bx) + " " + round1(by) + " L" + round1(hx - uy * 4.5) + " " + round1(hy + ux * 4.5) +
-    " L" + round1(hx + uy * 4.5) + " " + round1(hy - ux * 4.5) + "Z";
-  return { d, head };
 }
 
 /* ---------- Rendering ---------- */
@@ -1044,7 +691,7 @@ async function loadReviewList(target, live = false) {
     if (reviewsHome) {
       const structure = JSON.stringify(repositories.map(repo =>
         [repo.id, repo.name, reviewWorktrees(repo).map(tree =>
-          [tree.id, tree.name, tree.primary, tree.reviews.map(entry => [reviewMetaID(entry), entry.branch])])]));
+          [tree.id, tree.name, tree.primary, tree.reviews.map(entry => [reviewMetaID(entry), entry.branch, entry.codeDrafts, entry.draftStamp])])]));
       if (live) {
         for (const repo of repositories) {
           for (const entry of repo.reviews) {
@@ -1102,7 +749,9 @@ function reviewActions(id, label, actions) {
     control.toggleAttribute("data-open", open);
     if (open) {
       menu.removeAttribute("data-above");
-      menu.toggleAttribute("data-above", menu.getBoundingClientRect().bottom > $("main").getBoundingClientRect().bottom);
+      const panel = control.closest(".diff-pane, dialog");
+      const limit = (panel || $("main")).getBoundingClientRect().bottom - (panel?.querySelector(".code-draft-footer")?.offsetHeight || 0);
+      menu.toggleAttribute("data-above", menu.getBoundingClientRect().bottom > limit);
       choices[index].focus({ preventScroll: true });
     } else if (restoreFocus) {
       trigger.focus({ preventScroll: true });
@@ -1142,6 +791,9 @@ async function copyWorktreePath(tree) {
 
 function confirmReviewDeletion(scope, entry, list) {
   const label = entry ? "Delete review" : "Delete all reviews";
+  const entries = entry ? [entry] : scope.tree.reviews;
+  const drafts = entries.reduce((total, entry) => total + (entry.codeDrafts || 0), 0);
+  const confirmed = Object.fromEntries(entries.map(entry => [entry.path.split("/").at(-2), entry.draftStamp]));
   const location = scope.split ?
     [el("strong", {}, scope.name), " in ", el("strong", {}, scope.repo.name)] : el("strong", {}, scope.repo.name);
   const description = entry
@@ -1156,13 +808,20 @@ function confirmReviewDeletion(scope, entry, list) {
     remove.textContent = "Deleting…";
     error.hidden = true;
     try {
-      await post(entry ? entry.path + "delete" : worktreeResource(scope.tree, "delete-reviews"), {});
+      await post(entry ? entry.path + "delete" : worktreeResource(scope.tree, "delete-reviews"), { drafts: confirmed });
     } catch (failure) {
       error.textContent = failure.message.trim() || "Vire could not delete this review.";
       error.hidden = false;
       remove.textContent = label;
-      cancel.disabled = remove.disabled = false;
-      remove.focus();
+      cancel.disabled = false;
+      if (failure.status === 412) {
+        cancel.textContent = "Close";
+        cancel.focus();
+        await loadReviewList(list);
+      } else {
+        remove.disabled = false;
+        remove.focus();
+      }
       return;
     }
     dialog.close();
@@ -1171,13 +830,13 @@ function confirmReviewDeletion(scope, entry, list) {
     toast(entry ? "Review deleted." : "All reviews deleted.");
   }, { class: "btn delete-review-confirm" });
   fill(dialog, el("h2", { id: "delete-review-title" }, label + "?"),
-    el("p", { id: "delete-review-description" }, description),
+    el("p", { id: "delete-review-description" }, description, drafts > 0 && " This also deletes " + drafts + (drafts === 1 ? " unsent draft." : " unsent drafts.")),
     el("p", { id: "delete-review-scope" }, entry ? "You keep your Git branch and all changes in the repository."
       : "You keep your Git branches, repository changes, and AI review instructions."),
     error, el("div", { class: "review-dialog-actions" }, cancel, remove));
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   dialog.addEventListener("cancel", event => {
-    if (remove.disabled) event.preventDefault();
+    if (cancel.disabled) event.preventDefault();
   });
   document.body.append(dialog);
   dialog.showModal();
@@ -1307,7 +966,7 @@ function initReviewSwitcher() {
 async function finishRound() {
   if ($("finish-round-dialog")) return;
   const round = review.round;
-  await codeIndex?.ready;
+  await Promise.all([codeIndex?.ready, refreshCodeThreads().catch(() => {})]);
   if (round !== review.round || $("finish-round-dialog")) return;
   const open = pendingFindings();
   if (open.length) {
@@ -1316,22 +975,32 @@ async function finishRound() {
     return;
   }
   const { remaining } = fileReviewProgress() || { remaining: codeIndex?.files?.length };
-  if (remaining > 0 || codeIndex?.error) {
+  const draftCount = codeDiscussion.drafts.length, unfinished = codeWriting().size;
+  if (remaining > 0 || codeIndex?.error || draftCount || unfinished) {
     const trigger = document.activeElement;
     const dialog = el("dialog", { id: "finish-round-dialog", class: "finish-round-dialog", "aria-labelledby": "finish-round-title", "aria-describedby": "finish-round-description" });
-    const returnToFiles = btn("Review remaining files", () => {
+    const checkFiles = remaining > 0 || codeIndex?.error;
+    const checkDrafts = draftCount || unfinished;
+    const returnToFiles = checkFiles && btn("Review remaining files", () => {
       dialog.close();
       const file = nextUnviewedFile(arr(codeIndex?.files));
       openCodePage("all", file?.path || null, { needsReview: true });
-    }, { class: "btn yellow", autofocus: true });
-    const finish = btn("Finish round", () => {
+    }, { class: checkDrafts ? "btn" : "btn yellow", autofocus: !checkDrafts });
+    const reviewDrafts = checkDrafts && btn("Review drafts", () => {
       dialog.close();
-      submitRound(round, true);
+      openCodeDrafts(trigger);
+    }, { class: "btn yellow", autofocus: true });
+    const finish = btn(checkDrafts ? "Finish with drafts" : "Finish round", () => {
+      dialog.close();
+      submitRound(round, Boolean(checkFiles), Boolean(checkDrafts));
     });
     fill(dialog, el("header", { class: "dialog-header" }, el("h2", { id: "finish-round-title" }, "Finish this round?"), closeDialogButton(dialog, { autofocus: false })),
-      el("p", { id: "finish-round-description" }, remaining === undefined ? "File review progress is unavailable." :
-        [el("strong", {}, remaining + (remaining === 1 ? " file" : " files")), remaining === 1 ? " is still unviewed." : " are still unviewed."]),
-      el("div", { class: "review-dialog-actions" }, finish, returnToFiles));
+      el("div", { id: "finish-round-description", class: "finish-round-issues" },
+        checkFiles ? el("p", {}, remaining === undefined ? "File review progress is unavailable." :
+          [el("strong", {}, remaining + (remaining === 1 ? " file" : " files")), remaining === 1 ? " is still unviewed." : " are still unviewed."]) : null,
+        draftCount ? el("p", {}, el("strong", {}, draftCount + (draftCount === 1 ? " PR draft" : " PR drafts")), draftCount === 1 ? " is still unsent." : " are still unsent.") : null,
+        unfinished ? el("p", {}, unfinished + (unfinished === 1 ? " comment is still being written." : " comments are still being written.")) : null),
+      el("div", { class: "review-dialog-actions" }, finish, returnToFiles, reviewDrafts));
     dialog.addEventListener("close", () => {
       dialog.remove();
       if (document.activeElement === document.body && trigger?.dataset.focus) restoreDialogFocus(trigger);
@@ -1340,17 +1009,24 @@ async function finishRound() {
     dialog.showModal();
     return;
   }
-  await submitRound(round, false);
+  await submitRound(round, false, false);
 }
 
-async function submitRound(round, allowUnviewed) {
+async function submitRound(round, allowUnviewed, allowDrafts) {
   try {
-    await post("round", { round, allowUnviewed });
+    await post("round", { round, allowUnviewed, allowDrafts });
     S.reopen.clear();
     await refresh();
-    toast("Round finished.");
+    toast(allowDrafts ? "Round finished. Drafts are still available in Vire." : "Round finished.");
   } catch (error) {
-    if (error.status === 409) await refresh().catch(() => {});
+    if (error.status === 409) {
+      await refresh().catch(() => {});
+      await refreshCodeThreads().catch(() => {});
+      if (!allowDrafts && review.round === round && codeDiscussion.drafts.length) {
+        await finishRound();
+        return;
+      }
+    }
     toast(error.message, { problem: true });
   }
 }
@@ -1456,6 +1132,9 @@ function capturePromptButton(key, showError = message => toast(message, { proble
   }, { class: "btn yellow", "data-focus": "capture-prompt:" + key });
 }
 
+const captureNoticeStorageKey = "vire-dismissed-capture:" + reviewPagePath;
+let dismissedCapture;
+
 function captureStatusNotice(summary = false) {
   if (staticReview) return null;
   const { phase, needsRun, approved, screenshots } = planState || {};
@@ -1485,8 +1164,23 @@ function captureStatusNotice(summary = false) {
     description = "Paste the prompt into your project’s AI chat to prepare the run.";
     action = capturePromptButton(next);
   } else if ((summary || captureCompletedItem === S.view) && phase === "complete" && review.readiness?.status !== "draft") {
+    const completion = JSON.stringify([planState.id, review.commits?.mergeBase, review.commits?.head, planState.completedAt]);
+    if (dismissedCapture === undefined) {
+      try { dismissedCapture = localStorage.getItem(captureNoticeStorageKey); }
+      catch { dismissedCapture = null; }
+    }
+    if (dismissedCapture === completion) return null;
     title = screenshots ? "Screenshots are ready" : "Before-and-after results are ready";
     tone = "complete";
+    action = btn(icon("close", 16, 1.8), event => {
+      dismissedCapture = completion;
+      try { localStorage.setItem(captureNoticeStorageKey, completion); }
+      catch { /* This page still remembers the dismissal. */ }
+      const target = event.currentTarget;
+      if (document.activeElement === target) $("content").focus({ preventScroll: true });
+      target.closest(".capture-approval-notice")?.remove();
+    }, { class: "btn icon plain capture-notice-close", "aria-label": "Dismiss capture completion notice",
+      title: "Dismiss", "data-focus": "dismiss-capture-complete" });
   }
   if (!title) return null;
   return el("div", { class: "capture-approval-notice", "data-tone": tone },
@@ -1799,10 +1493,19 @@ function renderFlow(j, legend) {
   const active = S.journey === j.id;
   const full = active && S.full;
   const vertical = narrowFlow.matches && !full;
-  const lay = layout(j, vertical);
-  if (active && S.step && !lay.byId.has(S.step)) S.step = null;
-  const step = active ? S.step : null;
-  const board = vertical ? renderFlowPath(j, lay, step) : renderFlowBoard(j, lay, step);
+  const { board, layout: lay, step, zoomControls } = createDiagram(j, {
+    vertical, describeStep: stepInfo, selectedStep: active ? S.step : null, detailsId: flowDetailsId(j.id),
+    renderDetails: renderInspector,
+    onSelect: (node, event, toggle) => chooseFlowStep(j, node, event, toggle),
+    defaultZoom: full ? 125 : 100, zoom: S.flowZoom.get(j.id),
+    onZoom: level => {
+      if (level === null) S.flowZoom.delete(j.id);
+      else S.flowZoom.set(j.id, level);
+    },
+    onZoomEnd: writeReviewLocation,
+    onInteractionEnd: () => { if (pendingReviewRender) renderReviewUpdate(); }
+  });
+  if (active) S.step = step;
   const toggleFull = () => {
     Object.assign(S, { journey: j.id, step, full: !full });
     render();
@@ -1816,17 +1519,13 @@ function renderFlow(j, legend) {
     el("div", { class: "flow-caption" }, el("h3", { class: "flow-title", tabindex: "-1" }, j.title),
       j.role && tag("flow-role", j.role)),
     legend,
-    el("div", { class: "flow-controls" }, !vertical && renderFlowZoom(j.id, board, full ? 125 : 100),
+    el("div", { class: "flow-controls" }, zoomControls,
       btn([icon(full ? "exitFull" : "full", 16, 1.8), vertical && diagramAction], toggleFull,
         { class: "btn flow-full-toggle" + (vertical ? "" : " icon"), "aria-pressed": String(full), "aria-label": diagramAction,
           title: diagramAction, "data-focus": "full:" + j.id })));
   return el("figure", { id: flowId(j.id), class: "flow" + (full ? " full" : ""), "aria-label": "Flow: " + j.title,
     inert: S.full && !full, onkeydown: event => { if (full && event.key === "Escape") toggleFull(); } },
   head, board, !vertical && renderInspector(j, lay, step));
-}
-
-function flowNodeTitle(j, node) {
-  return node.pill ? node.members.map(id => stepTitle(j, id)).join(", ") : node.info.step.title;
 }
 
 function chooseFlowStep(j, node, event, toggle = true) {
@@ -1839,159 +1538,9 @@ function chooseFlowStep(j, node, event, toggle = true) {
   revealSelectedStep();
 }
 
-function flowNodeButton(j, lay, node, step, style) {
-  const info = node.info;
-  const title = flowNodeTitle(j, node);
-  const status = node.pill ? "no change" : STATUS_WORD[info.status];
-  const label = [title, status, info?.noShot && "no screenshot", info?.reviewItems, info?.findingCue,
-    info?.otherOutcomes, info?.linked && "linked flow"].filter(Boolean).join(", ");
-  const next = style ? lay.edges.filter(edge => edge.a === node.id).map(edge =>
-    [edge.label, "→", flowNodeTitle(j, lay.byId.get(edge.b))].filter(Boolean).join(" ")) : [];
-  const variant = node.pill ? "pill same" : info.status + (info.noShot ? " noshot" : "");
-  const content = node.pill ? [el("span", { class: "ftitle" }, node.members.length + " steps"),
-    el("span", { class: "fcue" }, "No change")] : (node.content || flowNodeContent(info));
-  return el("button", {
-    type: "button", class: "fnode " + variant + (style ? "" : " flow-path-node"), style,
-    "aria-pressed": String(step === node.id), "aria-label": label + (next.length ? ". Next: " + next.join("; ") : ""),
-    "aria-controls": (style || step === node.id) && flowDetailsId(j.id),
-    "data-focus": "node:" + encodeURIComponent(j.id) + ":" + node.id,
-    onclick: event => chooseFlowStep(j, node, event)
-  }, content);
-}
-
-function renderFlowPath(j, lay, step) {
-  const main = lay.nodes.filter(node => node.row === 0);
-  const shown = new Set(main.map(node => node.id));
-  const incoming = new Map(lay.edges.filter(edge => edge.main).map(edge => [edge.b, edge]));
-  const motion = edge => el("div", { class: "flow-motion" }, icon("arrow", 15), edge.label);
-  const renderNode = (node, edge) => el("li", {},
-    edge && motion(edge),
-    flowNodeButton(j, lay, node, step),
-    step === node.id && renderInspector(j, lay, step),
-    renderBranches(node));
-  const renderBranches = node => {
-    const alternatives = lay.edges.filter(edge => edge.a === node.id && !edge.main);
-    if (!alternatives.length) return null;
-    return el("ul", { class: "flow-alternatives", "aria-label": "Other paths" }, alternatives.map(edge => {
-      const target = lay.byId.get(edge.b);
-      if (!shown.has(target.id)) {
-        shown.add(target.id);
-        return renderNode(target, edge);
-      }
-      const back = target.row < node.row || (target.row === node.row && target.col < node.col);
-      return el("li", {}, btn([icon("arrow", 15), el("span", {}, edge.label,
-        el("strong", {}, flowNodeTitle(j, target)))], event => chooseFlowStep(j, target, event, false),
-      { class: "flow-crossing" + (back ? " back" : "") }));
-    }));
-  };
-  const track = el("ol", { class: "flow-track", "aria-label": "Main path" }, main.map(node => renderNode(node, incoming.get(node.id))));
-  const detached = [];
-  for (const node of lay.nodes) {
-    if (shown.has(node.id)) continue;
-    shown.add(node.id);
-    detached.push(renderNode(node));
-  }
-  return el("div", { class: "flow-path" }, track,
-    detached.length > 0 && el("ul", { class: "flow-track flow-detached", "aria-label": "Other steps" }, detached));
-}
-
 narrowFlow.addEventListener("change", () => {
   if (review && S.view === "summary" && !S.code && !S.full) renderReviewUpdate();
 });
-
-function renderFlowZoom(id, board, defaultZoom) {
-  let level = S.flowZoom.get(id) ?? defaultZoom;
-  let targetLevel = level;
-  let zoomEndTimer, gestureScale;
-  const canvas = board.firstElementChild;
-  const zoomHint = "Hold Ctrl or Command and scroll, or pinch on your trackpad.";
-  const focusKey = "zoom:" + encodeURIComponent(id) + ":";
-  const zoomOut = btn("−", () => setZoom(level - FLOW_ZOOM_STEP),
-    { class: "btn zoom-step", "aria-label": "Zoom out", title: "Zoom out", "data-focus": focusKey + "out" });
-  const reset = btn("", () => setZoom(defaultZoom, true),
-    { class: "btn zoom-reset", title: "Reset zoom. " + zoomHint, "aria-live": "polite", "data-focus": focusKey + "reset" });
-  const zoomIn = btn("+", () => setZoom(level + FLOW_ZOOM_STEP),
-    { class: "btn zoom-step", "aria-label": "Zoom in", title: "Zoom in", "data-focus": focusKey + "in" });
-
-  function updateControls() {
-    zoomOut.setAttribute("aria-disabled", String(level === FLOW_ZOOM_MIN));
-    zoomIn.setAttribute("aria-disabled", String(level === FLOW_ZOOM_MAX));
-    reset.textContent = level + "%";
-    reset.setAttribute("aria-label", level + "% zoom. Reset zoom to " + defaultZoom + "%");
-  }
-
-  function setZoom(requested, restoring = false, pointer) {
-    targetLevel = Math.max(FLOW_ZOOM_MIN, Math.min(FLOW_ZOOM_MAX, requested));
-    const next = Math.round(targetLevel);
-    if (next === level && !restoring) return;
-    const before = canvas.getBoundingClientRect();
-    const bounds = board.getBoundingClientRect();
-    const clientX = pointer?.clientX, clientY = pointer?.clientY;
-    const x = ((clientX ?? bounds.left + board.clientWidth / 2) - before.left) / before.width;
-    const y = ((clientY ?? bounds.top + board.clientHeight / 2) - before.top) / before.height;
-    level = next;
-    if (restoring) S.flowZoom.delete(id);
-    else S.flowZoom.set(id, level);
-    canvas.style.zoom = level / 100;
-    positionFlowLabels(board);
-    const after = canvas.getBoundingClientRect();
-    const nextBounds = board.getBoundingClientRect();
-    board.scrollLeft += after.left + after.width * x - (clientX ?? nextBounds.left + board.clientWidth / 2);
-    board.scrollTop += after.top + after.height * y - (clientY ?? nextBounds.top + board.clientHeight / 2);
-    updateControls();
-    if (!pointer) writeReviewLocation();
-  }
-
-  function finishZoomGesture() {
-    clearTimeout(zoomEndTimer);
-    delete board.dataset.zooming;
-    if (!board.isConnected) return;
-    writeReviewLocation();
-    if (pendingReviewRender) renderReviewUpdate();
-  }
-
-  function zoomBy(scale, event) {
-    board.dataset.zooming = "";
-    setZoom(targetLevel * scale, false, event);
-    // Persist once per scroll or pinch instead of updating the URL on every frame.
-    clearTimeout(zoomEndTimer);
-    zoomEndTimer = setTimeout(finishZoomGesture, 200);
-  }
-
-  board.addEventListener("wheel", event => {
-    if (!event.ctrlKey && !event.metaKey) return;
-    event.preventDefault();
-    if (gestureScale !== undefined) return;
-    const units = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
-      : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? board.clientHeight : 1;
-    // Desktop browsers also report trackpad pinches as Ctrl+wheel.
-    // Cap each event so a coarse physical wheel still changes zoom gradually.
-    const delta = Math.max(-18, Math.min(18, event.deltaY * units));
-    if (delta) zoomBy(Math.exp(-delta / 100), event);
-  }, { passive: false });
-
-  // Safari also exposes native gesture events for trackpad pinches.
-  board.addEventListener("gesturestart", event => {
-    event.preventDefault();
-    gestureScale = 1;
-  }, { passive: false });
-  board.addEventListener("gesturechange", event => {
-    if (gestureScale === undefined || !Number.isFinite(event.scale) || event.scale <= 0) return;
-    event.preventDefault();
-    zoomBy(event.scale / gestureScale, event);
-    gestureScale = event.scale;
-  }, { passive: false });
-  board.addEventListener("gestureend", event => {
-    if (gestureScale === undefined) return;
-    event.preventDefault();
-    gestureScale = undefined;
-    finishZoomGesture();
-  }, { passive: false });
-
-  canvas.style.zoom = level / 100;
-  updateControls();
-  return el("div", { class: "flow-zoom", role: "group", "aria-label": "Diagram zoom", "aria-description": zoomHint }, zoomOut, reset, zoomIn);
-}
 
 function selectFlow(id) {
   Object.assign(S, { journey: id, step: null });
@@ -1999,88 +1548,6 @@ function selectFlow(id) {
   revealSelectedStep();
   $(flowId(id))?.querySelector(".flow-title")?.focus({ preventScroll: true });
 }
-
-function renderFlowBoard(j, lay, step) {
-  const board = el("div", { class: "flow-body scroll", "data-flow": j.id }, renderCanvas(j, lay, step));
-  board.style.setProperty("--flow-canvas-height", lay.height + "px");
-  let drag = null;
-  let dragged = false;
-  const finish = event => {
-    if (event.pointerId !== drag?.id) return;
-    drag = null;
-    delete board.dataset.pointerActive;
-    board.classList.remove("panning");
-    if (pendingReviewRender) requestAnimationFrame(() => { if (pendingReviewRender) renderReviewUpdate(); });
-  };
-  board.addEventListener("pointerdown", event => {
-    dragged = false;
-    if (event.pointerType !== "mouse" || event.button !== 0 ||
-      (board.scrollWidth <= board.clientWidth && board.scrollHeight <= board.clientHeight)) return;
-    const bounds = board.getBoundingClientRect();
-    if (event.clientX - bounds.left >= board.clientWidth || event.clientY - bounds.top >= board.clientHeight) return;
-    drag = { id: event.pointerId, x: event.clientX, y: event.clientY, left: board.scrollLeft, top: board.scrollTop };
-    board.dataset.pointerActive = "";
-  });
-  board.addEventListener("pointermove", event => {
-    if (event.pointerId !== drag?.id) return;
-    if (!(event.buttons & 1)) return finish(event);
-    const dx = event.clientX - drag.x;
-    const dy = event.clientY - drag.y;
-    if (!dragged) {
-      if (Math.hypot(dx, dy) < 6) return;
-      dragged = true;
-      board.setPointerCapture(event.pointerId);
-      board.classList.add("panning");
-    }
-    board.scrollLeft = drag.left - dx;
-    board.scrollTop = drag.top - dy;
-  });
-  board.addEventListener("pointerup", finish);
-  board.addEventListener("pointercancel", finish);
-  board.addEventListener("lostpointercapture", finish);
-  board.addEventListener("pointerleave", event => { if (!dragged) finish(event); });
-  board.addEventListener("click", event => {
-    if (!dragged || !event.detail) return;
-    event.preventDefault();
-    event.stopPropagation();
-  }, true);
-  return board;
-}
-
-function renderCanvas(j, lay, selectedStep) {
-  const canvas = el("div", { class: "canvas", style: { width: lay.width + "px", height: lay.height + "px" } });
-  const on = e => selectedStep && (e.a === selectedStep || e.b === selectedStep);
-  const lines = svg("svg", { class: "edges", width: lay.width, height: lay.height, viewBox: "0 0 " + lay.width + " " + lay.height, "aria-hidden": "true" });
-  for (const e of [...lay.edges.filter(x => !on(x)), ...lay.edges.filter(on)]) {
-    const { d, head } = route(e.pts);
-    const color = on(e) ? "var(--text)" : e.main ? "var(--edge-main)" : "var(--edge-secondary)";
-    lines.append(svg("path", { d, fill: "none", stroke: color, "stroke-width": on(e) || e.main ? 2.2 : 1.5, "stroke-dasharray": e.dashed ? "4 4" : null,
-      "stroke-linecap": "round", "stroke-linejoin": "round" }), svg("path", { d: head, fill: color }));
-  }
-  const leaders = svg("g", {});
-  lines.append(leaders);
-  canvas.append(lines);
-  const labels = [];
-  for (const e of lay.edges.filter(e => e.label).sort((a, b) => Number(Boolean(b.main)) - Number(Boolean(a.main)))) {
-    const node = el("span", { class: "elabel" + (e.main ? " main" : "") + (on(e) ? " on" : ""), "aria-hidden": "true",
-      style: { maxWidth: Math.min(lay.width, Math.max(60, e.lab.w)) + "px" } }, e.label);
-    canvas.append(node);
-    labels.push({ node, anchor: e.lab, color: on(e) ? "var(--text)" : "var(--edge-secondary)" });
-  }
-  flowLabelLayouts.set(canvas, { lay, labels, leaders });
-  for (const node of lay.nodes) {
-    canvas.append(flowNodeButton(j, lay, node, selectedStep,
-      { left: node.x + "px", top: node.y + "px", width: node.w + "px", height: node.h + "px" }));
-  }
-  return canvas;
-}
-function flowNodeContent({ status, step, reviewItems, otherOutcomes, findingCue, linked }) {
-  const cues = [reviewItems, otherOutcomes].filter(Boolean).map(text => el("span", { class: "fcue" }, text));
-  if (findingCue) cues.unshift(el("span", { class: "fcue finding-cue" }, icon("flag", 11, 2), findingCue));
-  if (linked) cues.push(el("span", { class: "fcue" }, icon("flow", 11, 2), "Flow"));
-  return [tag(status), el("span", { class: "ftitle" }, step.title), cues.length && el("span", { class: "fcues" }, cues)];
-}
-function stepTitle(j, id) { const s = arr(j.steps).find(x => x.id === id); return s ? s.title : id; }
 
 // Where in a card's frames a captured screenshot sits, so links open the right frame.
 function cardForShot(s, preferred) {
@@ -2100,19 +1567,14 @@ function openAt(id, key) {
 function renderInspector(j, lay, stepId) {
   const n = stepId && lay.byId.get(stepId);
   const id = flowDetailsId(j.id);
-  if (!n) return el("div", { id, hidden: true });
+  if (!n) return renderStepDetails({ id });
   const titleId = flowStepTitleId(j.id);
-  const region = { class: "inspector open", id, "aria-labelledby": titleId };
-  const heading = (status, title) => el("div", { class: "insp-title" },
-    tag(status), el("h4", { id: titleId, tabindex: "-1" }, title));
-  if (n.pill) {
-    return el("section", region, el("div", { class: "insp" }, el("div", { class: "insp-body" },
-      heading("same", n.members.map(m => stepTitle(j, m)).join(", ")),
-      el("p", { class: "insp-text" }, "Nothing changed on these " + n.members.length + " steps. Vire folds them so the changes stand out."))));
-  }
+  if (n.pill) return renderStepDetails({
+    id, titleId, status: "same", title: n.members.map(m => stepTitle(j, m)).join(", "),
+    text: "Nothing changed on these " + n.members.length + " steps. Vire folds them so the changes stand out."
+  });
   const i = n.info, step = i.step;
   const first = i.shots[0];
-  const text = step.note || { new: "This state is new in this branch.", changed: "This state looks different now.", same: "This state looks the same as before." }[i.status];
   const links = i.findings.map(card => ["Finding", card.title, () => openAt(card.id), null, findingStatus(card)]);
   for (const effect of i.effects) {
     const card = effect.card && cardById(effect.card);
@@ -2135,31 +1597,13 @@ function renderInspector(j, lay, stepId) {
   const effectCard = i.effects.map(e => cardById(e.card)).find(Boolean);
   const target = own ? { card: own, key: shotAt?.card === own ? shotAt.key : null }
     : shotAt || (effectCard && { card: effectCard });
-  return el("section", region, el("div", { class: "insp" },
-    first && screenshotPreviews(first.shot, step.id, i.status === "new"),
-    el("div", { class: "insp-body" },
-      heading(i.status, step.title),
-      el("p", { class: "insp-text" }, text + (i.noShot ? " Vire has no screenshot of it." : "")),
-      links.length && el("div", { class: "links" }, links.map(([kind, label, run, shotRef, decision]) => el(run ? "button" : "div",
-        { class: decision ? "link finding-link" : "link", type: run ? "button" : null, onclick: run, "aria-haspopup": shotRef && "dialog",
-          "data-focus": shotRef && "step-shot:" + step.id + ":" + shotRef },
-        el("span", { class: "kind" }, kind), el("span", { class: "text" }, label, decision && el("span", { class: "finding-decision" }, decision)),
-        run && icon(shotRef ? "full" : "right", 14, 2, { stroke: "var(--muted)" }))))),
-    target && target.card.kind !== "finding" && btn(["Review this step", icon("arrow", 15)], () => openAt(target.card.id, target.key), { class: "btn strong" })));
-}
-
-function screenshotPreviews(frame, stepId, isNew) {
-  const focusKey = "step-preview:" + stepId + ":";
-  const preview = (side, label) => screenshotButton(frame, side, {
-    class: "thumb" + (side === "after" ? " after" : ""), "aria-label": "Open " + side + " screenshot", "data-focus": focusKey + side
-  },
-    el("span", {}, label),
-    el("span", { class: "thumb-image" }, el("img", { src: reviewResource(frame[side]), alt: "", loading: "lazy" }), screenshotExpandIcon()));
-  return el("div", { class: "insp-preview" }, el("div", { class: "thumbs" },
-    frame.before && preview("before", "Before"),
-    frame.after && preview("after", isNew && !frame.before ? "New screen" : "After")),
-    frame.before && frame.after && btn("Compare screenshots", event => showScreenshots(frame, event.currentTarget),
-      { class: "btn plain compare-screenshots", "aria-haspopup": "dialog", "data-focus": focusKey + "compare" }));
+  const shot = first?.shot;
+  return renderStepDetails({
+    id, titleId, stepId: step.id, status: i.status, title: step.title, text: step.note, missingScreenshot: i.noShot,
+    frame: shot && { before: shot.before && reviewResource(shot.before), after: shot.after && reviewResource(shot.after) },
+    openScreenshots: (trigger, side) => showScreenshots(shot, trigger, side),
+    links, onReview: target && target.card.kind !== "finding" ? () => openAt(target.card.id, target.key) : null
+  });
 }
 
 /* ---------- Item ---------- */
@@ -2608,9 +2052,6 @@ function shotImg(src, alt, attrs) {
     if (img.naturalHeight > img.naturalWidth * 1.2 && img.parentElement) img.parentElement.classList.add("portrait");
   });
   return img;
-}
-function screenshotExpandIcon() {
-  return el("span", { class: "screenshot-expand" }, icon("full", 15));
 }
 function screenshotButton(frame, view, attrs, ...children) {
   return btn(children, event => showScreenshots(frame, event.currentTarget, view), { ...attrs, "aria-haspopup": "dialog" });

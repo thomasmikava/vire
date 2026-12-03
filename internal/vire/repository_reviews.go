@@ -18,9 +18,10 @@ import (
 const maxRepositoryInstructions = 8000
 
 type repositorySettings struct {
-	Root         string `json:"root"`
-	Instructions string `json:"instructions,omitempty"`
-	CaptureMode  string `json:"captureMode,omitempty"`
+	Root           string                 `json:"root"`
+	Instructions   string                 `json:"instructions,omitempty"`
+	CaptureMode    string                 `json:"captureMode,omitempty"`
+	ReviewAccounts map[string]codeAccount `json:"reviewAccounts,omitempty"`
 }
 
 func repositoryID(root string) string { return digest([]byte(filepath.Clean(root))) }
@@ -87,13 +88,41 @@ func (h reviewHub) updateRepositorySettings(root string, edit func(*repositorySe
 	}
 	settings.Root = root
 	edit(&settings)
-	if settings.Instructions != "" || settings.CaptureMode != "" {
+	if settings.Instructions != "" || settings.CaptureMode != "" || len(settings.ReviewAccounts) != 0 {
 		return writeJSON(path, settings)
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return nil
+}
+
+// Agents can write the review in their workspace. The hub owns local
+// repository settings and can persist the preference after linking succeeds.
+func (h reviewHub) savePendingCodeAccounts(s store) error {
+	state, err := s.readCodeThreads()
+	if err != nil || len(state.PendingAccounts) == 0 {
+		return err
+	}
+	return s.updateCodeThreads(func(_ Review, current *codeThreads) error {
+		if len(current.PendingAccounts) == 0 {
+			return nil
+		}
+		if err := h.updateRepositorySettings(s.repo.root, func(settings *repositorySettings) {
+			if settings.ReviewAccounts == nil {
+				settings.ReviewAccounts = make(map[string]codeAccount)
+			}
+			for repository, preference := range current.PendingAccounts {
+				if _, exists := settings.ReviewAccounts[repository]; preference.Explicit || !exists {
+					settings.ReviewAccounts[repository] = preference.Account
+				}
+			}
+		}); err != nil {
+			return err
+		}
+		current.PendingAccounts = nil
+		return nil
+	})
 }
 
 func (h reviewHub) serveRepository(w http.ResponseWriter, r *http.Request, resource, origin string) {
@@ -212,12 +241,27 @@ func (h reviewHub) serveCaptureMode(w http.ResponseWriter, r *http.Request, sett
 }
 
 func (h reviewHub) serveReviewSetDeletion(w http.ResponseWriter, r *http.Request, matches []store) {
+	var confirmed reviewDeletion
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := decode(r.Body, &confirmed); err != nil {
+		http.Error(w, "Confirm which reviews to delete.", http.StatusBadRequest)
+		return
+	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	if err := h.cleanReviews(ctx, matches); err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+	if err := h.cleanConfirmedReviews(ctx, matches, &confirmed); err != nil {
+		switch {
+		case errors.Is(err, errReviewDeletionChanged):
+			http.Error(w, err.Error(), http.StatusPreconditionFailed)
+		case errors.Is(err, errReviewDeliveryActive):
+			http.Error(w, err.Error(), http.StatusConflict)
+		case errors.Is(err, errCaptureWorktreeCleanup):
+			http.Error(w, errCaptureWorktreeCleanup.Error(), http.StatusConflict)
+		case errors.Is(err, errReviewContainsCheckout):
+			http.Error(w, errReviewContainsCheckout.Error(), http.StatusConflict)
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 			http.Error(w, "A review is busy. Try again when the current operation finishes.", http.StatusConflict)
-		} else {
+		default:
 			http.Error(w, "Vire could not delete the selected reviews.", http.StatusInternalServerError)
 		}
 		return

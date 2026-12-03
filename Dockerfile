@@ -13,6 +13,8 @@ RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal
 COPY schemas ./schemas
+COPY webassets.go ./
+COPY site/assets/flow.css site/assets/flow.js site/assets/review-dom.js ./site/assets/
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /vire ./cmd/vire
 
 FROM runtime

@@ -97,10 +97,10 @@ func TestSharedReviewServerRoutesAndIsolatesReviews(t *testing.T) {
 	prefix := "/" + token() + "/"
 	stopped := false
 	handler := hub.handler(host, strings.Trim(prefix, "/"), func() { stopped = true })
-	request := func(method, path, source string, status int) *httptest.ResponseRecorder {
+	request := func(method, path, source string, status int, body ...string) *httptest.ResponseRecorder {
 		t.Helper()
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest(method, origin+path, nil)
+		r := httptest.NewRequest(method, origin+path, strings.NewReader(strings.Join(body, "")))
 		if source != "" {
 			r.Header.Set("Content-Type", "application/json")
 			r.Header.Set("Origin", source)
@@ -133,10 +133,13 @@ func TestSharedReviewServerRoutesAndIsolatesReviews(t *testing.T) {
 	request("GET", "/app.js", "", 200)
 	request("GET", "/style.css", "", 200)
 	request("GET", "/code-review.js", "", 200)
+	for _, asset := range []string{flowStyleAsset, flowScriptAsset, reviewDOMAsset} {
+		request("GET", "/"+asset, "", 200)
+	}
 	request("GET", "/"+reviewFontAsset, "", 200)
 	request("GET", "/reviews", "", 404)
 	cleanPath := "/" + reviewPath(ids[0])
-	for _, asset := range []string{"", "app.js", "style.css", "code-review.js", reviewFontAsset, reviewSyntaxAsset} {
+	for _, asset := range []string{"", "app.js", "style.css", "code-review.js", flowStyleAsset, flowScriptAsset, reviewDOMAsset, reviewFontAsset, reviewSyntaxAsset} {
 		request("GET", cleanPath+asset, "", 200)
 	}
 	for _, resource := range []string{"api", "agent", "plan", "changes", "images/" + strings.Repeat("a", 64) + ".png"} {
@@ -207,8 +210,25 @@ func TestSharedReviewServerRoutesAndIsolatesReviews(t *testing.T) {
 	request("POST", "/"+deletePath, origin, 404)
 	request("POST", prefix+deletePath, "http://example.test", 403)
 	request("GET", prefix+reviewPath(ids[1])+"api", "", 200)
-	request("POST", prefix+deletePath, origin, 204)
-	request("POST", prefix+deletePath, origin, 204)
+	previousConfirmation := testReviewDeletionBody(t, target)
+	if err := target.updateCodeThreads(func(_ Review, state *codeThreads) error {
+		state.Drafts = []codeDraft{{ID: "new-draft", Body: "Added in a different tab."}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	request("POST", prefix+deletePath, origin, 412, previousConfirmation)
+	previousConfirmation = testReviewDeletionBody(t, target)
+	if err := target.updateCodeThreads(func(_ Review, state *codeThreads) error {
+		state.Drafts[0].Body = "Edited in a different tab."
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	request("POST", prefix+deletePath, origin, 412, previousConfirmation)
+	request("GET", prefix+reviewPath(ids[1])+"api", "", 200)
+	request("POST", prefix+deletePath, origin, 204, testReviewDeletionBody(t, target))
+	request("POST", prefix+deletePath, origin, 204, testReviewDeletionBody(t, target))
 	for _, path := range []string{target.dir, hub.registration(ids[1])} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("review cleanup left %s: %v", path, err)
@@ -230,7 +250,7 @@ func TestSharedReviewServerRoutesAndIsolatesReviews(t *testing.T) {
 	if id, err := hub.register(committed); err != nil || id != ids[1] {
 		t.Fatalf("could not restore the test's committed review: %q, %v", id, err)
 	}
-	request("POST", prefix+reviewPath(draftID)+"delete", origin, 204)
+	request("POST", prefix+reviewPath(draftID)+"delete", origin, 204, testReviewDeletionBody(t, draft))
 	request("GET", prefix+reviewPath(draftID)+"api", "", 404)
 	request("GET", prefix+reviewPath(ids[1])+"api", "", 200)
 
@@ -317,6 +337,7 @@ func TestRepositoryReviewSettingsSurviveBulkDeletion(t *testing.T) {
 	request(t.Context(), "POST", "/"+path+"delete-reviews", origin, "{}", 404)
 	request(t.Context(), "POST", prefix+path+"delete-reviews", "http://example.test", "{}", 403)
 	request(t.Context(), "GET", prefix+path+"delete-reviews", "", "", 405)
+	request(t.Context(), "POST", prefix+path+"delete-reviews", origin, testReviewDeletionBody(t, first, second), 412)
 
 	capture, err := second.lock("capture")
 	if err != nil {
@@ -325,7 +346,7 @@ func TestRepositoryReviewSettingsSurviveBulkDeletion(t *testing.T) {
 	defer capture.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	request(ctx, "POST", prefix+path+"delete-reviews", origin, "{}", 409)
+	request(ctx, "POST", prefix+path+"delete-reviews", origin, testReviewDeletionBody(t, first, second, working), 409)
 	if err := capture.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +355,7 @@ func TestRepositoryReviewSettingsSurviveBulkDeletion(t *testing.T) {
 			t.Fatal("a busy review caused partial deletion")
 		}
 	}
-	request(t.Context(), "POST", prefix+path+"delete-reviews", origin, "{}", 204)
+	request(t.Context(), "POST", prefix+path+"delete-reviews", origin, testReviewDeletionBody(t, first, second, working), 204)
 	request(t.Context(), "POST", prefix+path+"delete-reviews", origin, "{}", 204)
 	for _, s := range []store{first, second, working} {
 		if _, err := os.Stat(s.dir); !os.IsNotExist(err) {
@@ -376,4 +397,21 @@ func TestRepositoryReviewSettingsSurviveBulkDeletion(t *testing.T) {
 	if got, err := hub.reviewInstructions(root); err != nil || got != "" {
 		t.Fatalf("clearing the instructions left saved guidance: %q, %v", got, err)
 	}
+}
+
+func testReviewDeletionBody(t *testing.T, reviews ...store) string {
+	t.Helper()
+	confirmed := reviewDeletion{Drafts: make(map[string]string)}
+	for _, s := range reviews {
+		state, err := s.readCodeThreads()
+		if err != nil {
+			t.Fatal(err)
+		}
+		confirmed.Drafts[reviewRouteID(s)] = codeDraftStamp(state)
+	}
+	body, err := json.Marshal(confirmed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
 }

@@ -27,6 +27,7 @@ type agentConnection struct {
 	Command   []string            `json:"command,omitempty"`
 	Reviewer  *backgroundReviewer `json:"reviewer,omitempty"`
 	Question  string              `json:"question,omitempty"`
+	WakeID    string              `json:"wakeId,omitempty"`
 	Attempted time.Time           `json:"attempted,omitempty"`
 	Attempts  int                 `json:"attempts,omitempty"`
 	Outcome   string              `json:"outcome,omitempty"`
@@ -239,7 +240,14 @@ func (h reviewHub) startWake(ctx context.Context, s store, now time.Time, runnin
 		}
 	}
 	if pending == "" {
-		return false
+		code, err := s.readCodeThreads()
+		if err != nil {
+			return false
+		}
+		_, pending = code.nextCodeEvent(now)
+		if pending == "" {
+			return false
+		}
 	}
 	if pending == connection.Question {
 		if connection.Outcome == "waking" {
@@ -261,6 +269,7 @@ func (h reviewHub) startWake(ctx context.Context, s store, now time.Time, runnin
 		return false
 	}
 	connection.Attempts++
+	connection.WakeID = token()
 	connection.Attempted = now
 	connection.Outcome = "waking"
 	if writeJSON(h.connectionPath(s), connection) != nil {
@@ -276,7 +285,7 @@ func (h reviewHub) startWake(ctx context.Context, s store, now time.Time, runnin
 	} else {
 		cmd := exec.CommandContext(wake, connection.Command[0], connection.Command[1:]...)
 		cmd.Dir = s.repo.root
-		cmd.Env = append(cmd.Environ(), "VIRE_REVIEW_BRANCH="+s.branch, "VIRE_REVIEW_ROOT="+s.repo.root, "VIRE_WAKE_EVENT="+pending)
+		cmd.Env = append(cmd.Environ(), "VIRE_REVIEW_BRANCH="+s.branch, "VIRE_REVIEW_ROOT="+s.repo.root, "VIRE_WAKE_EVENT="+pending, codeInboxWakeEnv+"="+connection.WakeID)
 		configureProcess(cmd, false)
 		cmd.Cancel = func() error { return stopProcess(cmd) }
 		cmd.WaitDelay = time.Second
@@ -302,13 +311,23 @@ func (h reviewHub) startWake(ctx context.Context, s store, now time.Time, runnin
 }
 
 func (h reviewHub) finishWake(s store, started agentConnection, result error) error {
+	err := h.recordWakeOutcome(s, started, result)
+	if started.Reviewer != nil || result != nil {
+		err = errors.Join(err, recoverCodeWake(s, started.WakeID))
+	}
+	// The linked review is usable even if remembering its account fails.
+	_ = h.savePendingCodeAccounts(s)
+	return err
+}
+
+func (h reviewHub) recordWakeOutcome(s store, started agentConnection, result error) error {
 	lock, err := h.connectionLock(s)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
 	connection, err := h.readConnection(s)
-	if err != nil || connection.ID != started.ID || connection.Question != started.Question {
+	if err != nil || connection.ID != started.ID || connection.Question != started.Question || connection.WakeID != started.WakeID {
 		return err
 	}
 	connection.Outcome = "notified"
@@ -316,8 +335,13 @@ func (h reviewHub) finishWake(s store, started agentConnection, result error) er
 		review, err := s.read()
 		if err != nil {
 			result = err
-		} else if pendingAgentItem(review, started.Question) {
-			result = errors.New("background agent finished without replying to the queued feedback")
+		} else {
+			code, codeErr := s.readCodeThreads()
+			if codeErr != nil {
+				result = codeErr
+			} else if pendingAgentItem(review, started.Question) || code.codePending(started.Question, time.Now()) {
+				result = errors.New("background agent finished without replying to the queued feedback")
+			}
 		}
 	}
 	if result != nil {
