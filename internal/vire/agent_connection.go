@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,14 +24,51 @@ const (
 )
 
 type agentConnection struct {
-	ID        string              `json:"id"`
-	Command   []string            `json:"command,omitempty"`
-	Reviewer  *backgroundReviewer `json:"reviewer,omitempty"`
-	Question  string              `json:"question,omitempty"`
-	WakeID    string              `json:"wakeId,omitempty"`
-	Attempted time.Time           `json:"attempted,omitempty"`
-	Attempts  int                 `json:"attempts,omitempty"`
-	Outcome   string              `json:"outcome,omitempty"`
+	ID          string              `json:"id"`
+	Command     []string            `json:"command,omitempty"`
+	Reviewer    *backgroundReviewer `json:"reviewer,omitempty"`
+	Environment map[string]string   `json:"environment,omitempty"`
+	Question    string              `json:"question,omitempty"`
+	WakeID      string              `json:"wakeId,omitempty"`
+	Attempted   time.Time           `json:"attempted,omitempty"`
+	Attempts    int                 `json:"attempts,omitempty"`
+	Outcome     string              `json:"outcome,omitempty"`
+}
+
+var agentPathVariables = []string{
+	"HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PATH", "XDG_CONFIG_HOME", "XDG_DATA_HOME",
+	"XDG_STATE_HOME", "XDG_CACHE_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "GLAB_CONFIG_DIR",
+}
+
+// Store paths needed to find each harness's settings and local credentials.
+// The connection file never needs the credentials themselves.
+func agentEnvironment() map[string]string {
+	paths := make(map[string]string)
+	for _, key := range agentPathVariables {
+		if value, ok := os.LookupEnv(key); ok {
+			paths[key] = value
+		}
+	}
+	return paths
+}
+
+func (connection agentConnection) commandEnvironment(env []string) []string {
+	if connection.Environment == nil {
+		return env
+	}
+	clean := make([]string, 0, len(env))
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		if !slices.Contains(agentPathVariables, strings.ToUpper(key)) {
+			clean = append(clean, entry)
+		}
+	}
+	for _, key := range agentPathVariables {
+		if value, ok := connection.Environment[key]; ok {
+			clean = append(clean, key+"="+value)
+		}
+	}
+	return clean
 }
 
 func (h reviewHub) connectionPath(s store) string {
@@ -111,7 +149,7 @@ func (h reviewHub) agentCommand(ctx context.Context, s store, action string, com
 			return err
 		}
 		defer lock.Close()
-		connection := agentConnection{ID: token(), Command: append([]string{executable}, command[1:]...)}
+		connection := agentConnection{ID: token(), Command: append([]string{executable}, command[1:]...), Environment: agentEnvironment()}
 		if err := writeJSON(h.connectionPath(s), connection); err != nil {
 			return err
 		}
@@ -285,7 +323,7 @@ func (h reviewHub) startWake(ctx context.Context, s store, now time.Time, runnin
 	} else {
 		cmd := exec.CommandContext(wake, connection.Command[0], connection.Command[1:]...)
 		cmd.Dir = s.repo.root
-		cmd.Env = append(cmd.Environ(), "VIRE_REVIEW_BRANCH="+s.branch, "VIRE_REVIEW_ROOT="+s.repo.root, "VIRE_WAKE_EVENT="+pending, codeInboxWakeEnv+"="+connection.WakeID)
+		cmd.Env = append(connection.commandEnvironment(cmd.Environ()), "VIRE_REVIEW_BRANCH="+s.branch, "VIRE_REVIEW_ROOT="+s.repo.root, "VIRE_WAKE_EVENT="+pending, codeInboxWakeEnv+"="+connection.WakeID)
 		configureProcess(cmd, false)
 		cmd.Cancel = func() error { return stopProcess(cmd) }
 		cmd.WaitDelay = time.Second

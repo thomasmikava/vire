@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Create disposable fixture repositories and install their initial author records."""
+"""Create disposable fixture repositories and record their initial review cards."""
 
 import argparse
 import json
@@ -57,7 +57,7 @@ def behavior(id, surface, title, role, trigger, before, after, hunks, scenarios)
             "hunks": hunks, "scenarios": scenarios}
 
 
-def author_record(root, branch, vire):
+def seed_review(root, branch, vire):
     diff = run(root, vire, "diff", "--branch", branch, capture=True)
     hunks = json.loads(diff)["hunks"]
     if branch == "withdraw-requests":
@@ -109,7 +109,7 @@ def author_record(root, branch, vire):
                                "booking app", "the booking app reads Meadow capacity", "The response included the booked count.",
                                "The response also includes the seats still available.", files(hunks, "service.mjs"), ["capacity"])]
         }
-    run(root, vire, "record", "--branch", branch, "--author", data=json.dumps(record), capture=True)
+    run(root, vire, "record", "--branch", branch, data=json.dumps(record), capture=True)
 
 
 def main():
@@ -131,8 +131,8 @@ def main():
     ], args.vire)
     if not args.no_author:
         for branch in ("withdraw-requests", "room-access"):
-            author_record(web, branch, args.vire)
-        author_record(api, "available-seats", args.vire)
+            seed_review(web, branch, args.vire)
+        seed_review(api, "available-seats", args.vire)
     print(f"Web fixture: {web}\nAPI fixture: {api}")
 
 

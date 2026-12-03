@@ -132,25 +132,29 @@ type Step struct {
 }
 
 type Scenario struct {
-	ID       string          `json:"id"`
-	Title    string          `json:"title"`
-	Kind     string          `json:"kind"`
-	Route    string          `json:"route,omitempty"`
-	Role     string          `json:"role,omitempty"`
-	Viewport string          `json:"viewport,omitempty"`
-	Locale   string          `json:"locale,omitempty"`
-	Writes   bool            `json:"writes,omitempty"`
-	Steps    []Step          `json:"steps,omitempty"`
-	Method   string          `json:"method,omitempty"`
-	Body     json.RawMessage `json:"body,omitempty"`
-	Command  Command         `json:"command,omitempty,omitzero"`
-	File     string          `json:"file,omitempty"`
+	ID        string          `json:"id"`
+	Title     string          `json:"title"`
+	Kind      string          `json:"kind"`
+	Route     string          `json:"route,omitempty"`
+	Role      string          `json:"role,omitempty"`
+	Viewport  string          `json:"viewport,omitempty"`
+	Locale    string          `json:"locale,omitempty"`
+	Writes    bool            `json:"writes,omitempty"`
+	AfterOnly bool            `json:"afterOnly,omitempty"`
+	Steps     []Step          `json:"steps,omitempty"`
+	Method    string          `json:"method,omitempty"`
+	Body      json.RawMessage `json:"body,omitempty"`
+	Command   Command         `json:"command,omitempty,omitzero"`
+	File      string          `json:"file,omitempty"`
 }
 
 type Shot struct {
 	Title         string `json:"title"`
 	Before        string `json:"before,omitempty"`
 	After         string `json:"after,omitempty"`
+	BeforeRoute   string `json:"beforeRoute,omitempty"`
+	AfterRoute    string `json:"afterRoute,omitempty"`
+	New           bool   `json:"new,omitempty"`
 	Highlight     string `json:"highlight,omitempty"`
 	ChangedPixels int    `json:"changedPixels"`
 }
@@ -229,60 +233,55 @@ type ReviewGroup struct {
 }
 
 type Review struct {
-	SchemaVersion      int                     `json:"schemaVersion"`
-	Branch             string                  `json:"branch"`
-	Working            bool                    `json:"working,omitempty"`
-	Commits            Commits                 `json:"commits"`
-	Round              int                     `json:"round"`
-	ReviewedRound      int                     `json:"reviewedRound"`
-	FileViews          map[string]string       `json:"fileViews,omitempty"`
-	FilePartViews      map[string]filePartView `json:"filePartViews,omitempty"`
-	Ticket             Ticket                  `json:"ticket"`
-	Headline           string                  `json:"headline,omitempty"`
-	Summary            string                  `json:"summary"`
-	SummaryStatus      string                  `json:"summaryStatus"`
-	Overview           *ReviewOverview         `json:"overview,omitempty"`
-	Groups             []ReviewGroup           `json:"groups,omitempty"`
-	Cards              []Card                  `json:"cards"`
-	Journeys           []Journey               `json:"journeys,omitempty"`
-	Flows              []Flow                  `json:"flows"`
-	Scenarios          []Scenario              `json:"scenarios"`
-	Evidence           []Evidence              `json:"evidence"`
-	Feedback           []Feedback              `json:"feedback"`
-	LineLookups        []lineLookup            `json:"lineLookups,omitempty"`
-	Independent        []Finding               `json:"independent"`
-	Undeclared         []Finding               `json:"undeclared"`
-	IndependentHunks   []string                `json:"independentHunks"`
-	IndependentMatches map[string]string       `json:"independentMatches,omitempty"`
-	Declared           []Card                  `json:"declared,omitempty"`
-	AuthorBaseline     bool                    `json:"authorBaseline,omitempty"`
-	Dismissals         []Dismissal             `json:"dismissals"`
-	TodoHunks          []string                `json:"todoHunks"`
-	CaptureDirty       []string                `json:"captureDirty"`
-	CaptureConfigID    string                  `json:"captureConfigId,omitempty"`
-	AllCapture         bool                    `json:"allCapture"`
-	VisualStates       []VisualState           `json:"visualStates,omitempty"`
-	VisualChanges      []visualChange          `json:"visualChanges,omitzero"`
-	CaptureWaiver      *CaptureWaiver          `json:"captureWaiver,omitempty"`
-	Readiness          *CaptureReadiness       `json:"readiness,omitempty"`
+	SchemaVersion    int                     `json:"schemaVersion"`
+	Branch           string                  `json:"branch"`
+	Working          bool                    `json:"working,omitempty"`
+	Commits          Commits                 `json:"commits"`
+	Round            int                     `json:"round"`
+	ReviewedRound    int                     `json:"reviewedRound"`
+	FileViews        map[string]string       `json:"fileViews,omitempty"`
+	FilePartViews    map[string]filePartView `json:"filePartViews,omitempty"`
+	Ticket           Ticket                  `json:"ticket"`
+	Headline         string                  `json:"headline,omitempty"`
+	Summary          string                  `json:"summary"`
+	SummaryStatus    string                  `json:"summaryStatus"`
+	Overview         *ReviewOverview         `json:"overview,omitempty"`
+	Groups           []ReviewGroup           `json:"groups,omitempty"`
+	Cards            []Card                  `json:"cards"`
+	Journeys         []Journey               `json:"journeys,omitempty"`
+	Flows            []Flow                  `json:"flows"`
+	Scenarios        []Scenario              `json:"scenarios"`
+	Evidence         []Evidence              `json:"evidence"`
+	Feedback         []Feedback              `json:"feedback"`
+	LineLookups      []lineLookup            `json:"lineLookups,omitempty"`
+	Independent      []Finding               `json:"independent"`
+	IndependentHunks []string                `json:"independentHunks"`
+	Dismissals       []Dismissal             `json:"dismissals"`
+	TodoHunks        []string                `json:"todoHunks"`
+	CaptureDirty     []string                `json:"captureDirty"`
+	CaptureConfigID  string                  `json:"captureConfigId,omitempty"`
+	AllCapture       bool                    `json:"allCapture"`
+	VisualStates     []VisualState           `json:"visualStates,omitempty"`
+	VisualChanges    []visualChange          `json:"visualChanges,omitzero"`
+	CaptureWaiver    *CaptureWaiver          `json:"captureWaiver,omitempty"`
+	Readiness        *CaptureReadiness       `json:"readiness,omitempty"`
 }
 
 type Input struct {
-	Removed            []string          `json:"removed,omitempty"`
-	Headline           *string           `json:"headline,omitempty"`
-	Summary            *string           `json:"summary,omitempty"`
-	SummaryStatus      string            `json:"summaryStatus,omitempty"`
-	Overview           *ReviewOverview   `json:"overview,omitempty"`
-	Groups             *[]ReviewGroup    `json:"groups,omitempty"`
-	Journeys           *[]Journey        `json:"journeys,omitempty"`
-	Ticket             *Ticket           `json:"ticket,omitempty"`
-	Cards              []Card            `json:"cards,omitempty"`
-	Scenarios          []Scenario        `json:"scenarios,omitempty"`
-	Independent        []Finding         `json:"independent,omitempty"`
-	IndependentHunks   []string          `json:"independentHunks,omitempty"`
-	IndependentMatches map[string]string `json:"independentMatches,omitempty"`
-	Dismissals         []Dismissal       `json:"dismissals,omitempty"`
-	VisualStates       *[]VisualState    `json:"visualStates,omitempty"`
+	Removed          []string        `json:"removed,omitempty"`
+	Headline         *string         `json:"headline,omitempty"`
+	Summary          *string         `json:"summary,omitempty"`
+	SummaryStatus    string          `json:"summaryStatus,omitempty"`
+	Overview         *ReviewOverview `json:"overview,omitempty"`
+	Groups           *[]ReviewGroup  `json:"groups,omitempty"`
+	Journeys         *[]Journey      `json:"journeys,omitempty"`
+	Ticket           *Ticket         `json:"ticket,omitempty"`
+	Cards            []Card          `json:"cards,omitempty"`
+	Scenarios        []Scenario      `json:"scenarios,omitempty"`
+	Independent      []Finding       `json:"independent,omitempty"`
+	IndependentHunks []string        `json:"independentHunks,omitempty"`
+	Dismissals       []Dismissal     `json:"dismissals,omitempty"`
+	VisualStates     *[]VisualState  `json:"visualStates,omitempty"`
 }
 
 var stateNames = []string{"empty", "loading", "error", "no permission", "very long text", "many items", "narrow width", "other languages", "right-to-left"}

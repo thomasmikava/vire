@@ -45,7 +45,7 @@ func (location reviewLocation) id() string {
 
 func (h reviewHub) serveWorktree(w http.ResponseWriter, r *http.Request, resource, origin string) {
 	id, action, slash := strings.Cut(resource, "/")
-	if !slash || !hexID(id, 64) || (action != "path" && action != "delete-reviews") {
+	if !slash || !hexID(id, 64) || (action != "path" && action != "delete-reviews" && action != "cleanup") {
 		http.NotFound(w, r)
 		return
 	}
@@ -53,7 +53,7 @@ func (h reviewHub) serveWorktree(w http.ResponseWriter, r *http.Request, resourc
 		if !acceptPagePost(w, r, origin) {
 			return
 		}
-	} else if action != "path" || r.Method != http.MethodGet {
+	} else if (action != "path" && action != "cleanup") || r.Method != http.MethodGet {
 		http.Error(w, "Method rejected", http.StatusMethodNotAllowed)
 		return
 	}
@@ -74,6 +74,10 @@ func (h reviewHub) serveWorktree(w http.ResponseWriter, r *http.Request, resourc
 	}
 	if action == "delete-reviews" {
 		h.serveReviewSetDeletion(w, r, matches)
+		return
+	}
+	if action == "cleanup" {
+		h.serveWorktreeCleanup(w, r, matches)
 		return
 	}
 	if checkout == "" {

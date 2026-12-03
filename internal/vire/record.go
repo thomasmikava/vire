@@ -15,6 +15,9 @@ func validateScenario(s Scenario) error {
 	if !identifier.MatchString(s.ID) || strings.TrimSpace(s.Title) == "" {
 		return fmt.Errorf("scenario needs a valid ID and title")
 	}
+	if s.AfterOnly && s.Kind != "web" {
+		return fmt.Errorf("scenario %s: afterOnly is for new web states", s.ID)
+	}
 	switch s.Kind {
 	case "web", "http":
 		if !strings.HasPrefix(s.Route, "/") || strings.HasPrefix(s.Route, "//") {
@@ -39,12 +42,8 @@ func validateScenario(s Scenario) error {
 	return nil
 }
 
-func applyRecord(r *Review, in Input, hunks []Hunk, mode string) error {
+func applyRecord(r *Review, in Input, hunks []Hunk) error {
 	lookup := lookupHunks(hunks)
-	if (mode == "author" || mode == "draft") && !r.AuthorBaseline {
-		r.Declared = nil
-		r.AuthorBaseline = true
-	}
 	if in.Summary != nil {
 		r.Summary = *in.Summary
 		r.SummaryStatus = in.SummaryStatus
@@ -97,16 +96,10 @@ func applyRecord(r *Review, in Input, hunks []Hunk, mode string) error {
 		r.Dismissals = append(r.Dismissals, reason)
 	}
 	for _, card := range in.Cards {
-		if err := validateCard(&card, r, lookup, mode); err != nil {
+		if err := validateCard(&card, r, lookup); err != nil {
 			return err
 		}
 		index := slices.IndexFunc(r.Cards, func(old Card) bool { return old.ID == card.ID })
-		if mode == "author" || mode == "draft" || (mode != "reviewer" && !r.AuthorBaseline && len(card.Hunks) > 0 && !slices.ContainsFunc(card.Hunks, func(id string) bool { return slices.Contains(r.IndependentHunks, id) })) {
-			r.Declared = slices.DeleteFunc(r.Declared, func(old Card) bool { return old.ID == card.ID })
-			if card.Kind == "behavior" {
-				r.Declared = append(r.Declared, card)
-			}
-		}
 		if index >= 0 {
 			old := r.Cards[index]
 			kindChanged := old.Kind != card.Kind && (old.Kind == "finding" || card.Kind == "finding")
@@ -170,22 +163,10 @@ func applyRecord(r *Review, in Input, hunks []Hunk, mode string) error {
 		r.IndependentHunks = addUnique(r.IndependentHunks, in.IndependentHunks...)
 		r.TodoHunks = slices.DeleteFunc(r.TodoHunks, func(id string) bool { return slices.Contains(r.IndependentHunks, id) })
 	}
-	for finding, card := range in.IndependentMatches {
-		validFinding := slices.ContainsFunc(r.Independent, func(f Finding) bool { return f.Key == finding })
-		validCard := slices.ContainsFunc(r.Declared, func(c Card) bool { return c.ID == card })
-		if !validFinding || !validCard {
-			return fmt.Errorf("match %q must reference a finding and an original declared card", finding)
-		}
-		if r.IndependentMatches == nil {
-			r.IndependentMatches = map[string]string{}
-		}
-		r.IndependentMatches[finding] = card
-	}
-	compare(r)
 	return nil
 }
 
-func validateCard(card *Card, r *Review, hunks map[string]Hunk, mode string) error {
+func validateCard(card *Card, r *Review, hunks map[string]Hunk) error {
 	if !identifier.MatchString(card.ID) || strings.TrimSpace(card.Title) == "" {
 		return fmt.Errorf("card requires an ID and title")
 	}
@@ -237,9 +218,6 @@ func validateCard(card *Card, r *Review, hunks map[string]Hunk, mode string) err
 	card.Sources = nil
 	for _, id := range ids {
 		card.Sources = addUnique(card.Sources, hunks[id].Path)
-	}
-	if mode == "draft" && !r.Working && card.Status == "verified" {
-		return fmt.Errorf("working drafts cannot claim captured evidence")
 	}
 	for _, id := range card.Scenarios {
 		if !slices.ContainsFunc(r.Scenarios, func(s Scenario) bool { return s.ID == id }) {

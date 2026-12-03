@@ -104,8 +104,15 @@ func (h reviewHub) scheduleReviewer(s store, host string, target Commits, follow
 		connection.Reviewer = &backgroundReviewer{Host: host, Executable: executable}
 	}
 	reviewer := connection.Reviewer
+	needsEnvironment := connection.Environment == nil
+	if needsEnvironment {
+		connection.Environment = agentEnvironment()
+	}
 	if reviewer.Target == target && reviewer.FollowUpsOnly == followUpsOnly &&
 		reviewer.Phase != "failed" && (!followUpsOnly || connection.Outcome != "failed") {
+		if needsEnvironment {
+			return writeJSON(h.connectionPath(s), connection)
+		}
 		return nil
 	}
 	if reviewer.FollowUpsOnly != followUpsOnly && reviewer.Target.Head != "" {
@@ -203,20 +210,26 @@ func (h reviewHub) reviewPrompt(s store, task string) (string, error) {
 
 func dedicatedReviewerEnv(env []string) []string {
 	clean := make([]string, 0, len(env)+2)
+	var path string
 	for _, entry := range env {
-		key, _, _ := strings.Cut(entry, "=")
-		switch key {
+		key, value, _ := strings.Cut(entry, "=")
+		switch strings.ToUpper(key) {
 		case "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "VIRE_WAKE_EVENT":
 			// Start a separate CLI session instead of inheriting the calling chat's identity.
 			continue
+		case "PATH":
+			path = value
 		default:
 			clean = append(clean, entry)
 		}
 	}
 	if binary, err := os.Executable(); err == nil {
-		clean = append(clean, "PATH="+filepath.Dir(binary)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if path != "" {
+			path = string(os.PathListSeparator) + path
+		}
+		path = filepath.Dir(binary) + path
 	}
-	return append(clean, "VIRE_BACKGROUND_REVIEWER=1")
+	return append(clean, "PATH="+path, "VIRE_BACKGROUND_REVIEWER=1")
 }
 
 func (h reviewHub) runReviewer(ctx context.Context, s store, connection agentConnection, task, event string) error {
@@ -228,7 +241,7 @@ func (h reviewHub) runReviewer(ctx context.Context, s store, connection agentCon
 	args := reviewer.command(prompt)
 	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
 	cmd.Dir = s.repo.root
-	cmd.Env = append(dedicatedReviewerEnv(cmd.Environ()), "VIRE_REVIEW_BRANCH="+s.branch, "VIRE_REVIEW_ROOT="+s.repo.root)
+	cmd.Env = append(dedicatedReviewerEnv(connection.commandEnvironment(cmd.Environ())), "VIRE_REVIEW_BRANCH="+s.branch, "VIRE_REVIEW_ROOT="+s.repo.root)
 	if event != "" {
 		cmd.Env = append(cmd.Env, "VIRE_WAKE_EVENT="+event, codeInboxWakeEnv+"="+connection.WakeID)
 	}

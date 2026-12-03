@@ -55,7 +55,7 @@ var errCaptureDraft = errors.New("review is a draft with missing screenshots. Ca
 
 type screenshotRequirement struct {
 	ID, Title, Path, Card, Scenario string
-	Frame                           int // 0 accepts any paired frame in the scenario.
+	Frame                           int // 0 accepts any complete frame in the scenario.
 	RequireCurrentHead              bool
 }
 
@@ -290,10 +290,10 @@ func hasScreenshotFile(s store, name string) bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
-func screenshotProblem(s store, r Review, requirement screenshotRequirement, web map[string]bool, configChanged bool) string {
-	if !web[requirement.Scenario] {
+func screenshotProblem(s store, r Review, requirement screenshotRequirement, web, afterOnly, configChanged bool) string {
+	if !web {
 		if requirement.Path != "" {
-			return "This changed visual file needs a screen and a paired capture."
+			return "This changed visual file needs a screen and screenshots."
 		}
 		return "Record a web capture scenario for this state."
 	}
@@ -301,6 +301,9 @@ func screenshotProblem(s store, r Review, requirement screenshotRequirement, web
 		return e.Scenario == requirement.Scenario && e.ID == "capture:"+requirement.Scenario && e.Kind == "web"
 	})
 	if index < 0 {
+		if afterOnly {
+			return "The new screen has not been captured."
+		}
 		return "The before and after screenshots have not been captured."
 	}
 	e := r.Evidence[index]
@@ -309,7 +312,7 @@ func screenshotProblem(s store, r Review, requirement screenshotRequirement, web
 	})
 	if e.Base != r.Commits.MergeBase || e.Head == "" || r.AllCapture || configChanged || r.CaptureConfigID == "" ||
 		cardsChanged || requirement.RequireCurrentHead && e.Head != r.Commits.Head {
-		return "The review or capture setup changed. Capture both sides again."
+		return "The review or capture setup changed. Capture this state again."
 	}
 	if e.Flaky {
 		return "The screenshots changed between attempts. Retry after making the test state repeatable."
@@ -318,16 +321,20 @@ func screenshotProblem(s store, r Review, requirement screenshotRequirement, web
 		if e.Problem != "" {
 			return e.Problem
 		}
-		return "Capture failed. Retry the before and after screenshots."
+		return "Capture failed. Retry the screenshots."
 	}
 	if slices.Contains(r.CaptureDirty, requirement.Scenario) {
-		return "The scenario or its changes have been updated. Capture both sides again."
+		return "The scenario or its changes have been updated. Capture this state again."
 	}
-	if slices.ContainsFunc(e.Shots, func(shot Shot) bool {
-		return requirement.Frame == 0 && hasScreenshotFile(s, shot.Before) && hasScreenshotFile(s, shot.After)
-	}) || requirement.Frame > 0 && requirement.Frame <= len(e.Shots) &&
-		hasScreenshotFile(s, e.Shots[requirement.Frame-1].Before) && hasScreenshotFile(s, e.Shots[requirement.Frame-1].After) {
+	complete := func(shot Shot) bool {
+		return hasScreenshotFile(s, shot.After) && (afterOnly && shot.New || !afterOnly && hasScreenshotFile(s, shot.Before))
+	}
+	if requirement.Frame == 0 && slices.ContainsFunc(e.Shots, complete) ||
+		requirement.Frame > 0 && requirement.Frame <= len(e.Shots) && complete(e.Shots[requirement.Frame-1]) {
 		return ""
+	}
+	if afterOnly {
+		return "The new screen screenshot is missing from this capture."
 	}
 	return "A before or after screenshot is missing from this capture."
 }
@@ -353,10 +360,11 @@ func (h reviewHub) captureReadiness(s store, r Review, c Config, configHash stri
 		changes = legacyVisualChanges(r, c)
 	}
 	scenarios, scenarioErr := scenarioSet(r, c)
-	web := map[string]bool{}
+	web, afterOnly := map[string]bool{}, map[string]bool{}
 	for _, scenario := range scenarios {
 		if scenario.Kind == "web" {
 			web[scenario.ID] = true
+			afterOnly[scenario.ID] = scenario.AfterOnly
 		}
 	}
 	requirements := screenshotRequirements(r, changes, web)
@@ -367,7 +375,7 @@ func (h reviewHub) captureReadiness(s store, r Review, c Config, configHash stri
 	missingScenario := false
 	var missing []screenshotRequirement
 	for _, entry := range requirements {
-		if reason := screenshotProblem(s, r, entry, web, configChanged); reason != "" {
+		if reason := screenshotProblem(s, r, entry, web[entry.Scenario], afterOnly[entry.Scenario], configChanged); reason != "" {
 			missingScenario = missingScenario || !web[entry.Scenario]
 			missing = append(missing, entry)
 			result.Missing = append(result.Missing, CaptureIssue{entry.ID, entry.Title, entry.Path, entry.Card, entry.Scenario, reason})

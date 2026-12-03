@@ -153,7 +153,15 @@ func (s store) read() (Review, error) {
 		return r, err
 	}
 	defer data.Close()
-	err = decode(data, &r)
+	// Consume retired fields from older reviews. Writes use Review and drop them.
+	saved := struct {
+		*Review
+		Declared           json.RawMessage `json:"declared"`
+		AuthorBaseline     json.RawMessage `json:"authorBaseline"`
+		Undeclared         json.RawMessage `json:"undeclared"`
+		IndependentMatches json.RawMessage `json:"independentMatches"`
+	}{Review: &r}
+	err = decode(data, &saved)
 	if err == nil && (r.SchemaVersion != 1 || r.Branch != s.branch) {
 		err = errors.New("review version or branch does not match")
 	}
@@ -184,7 +192,6 @@ func (s store) update(edit func(*Review) error) (Review, error) {
 	r.Evidence = nonNil(r.Evidence)
 	r.Feedback = nonNil(r.Feedback)
 	r.Independent = nonNil(r.Independent)
-	r.Undeclared = nonNil(r.Undeclared)
 	r.IndependentHunks = nonNil(r.IndependentHunks)
 	r.Dismissals = nonNil(r.Dismissals)
 	r.TodoHunks = nonNil(r.TodoHunks)
@@ -236,6 +243,10 @@ func jsonDocument(value any) ([]byte, error) {
 }
 
 func writeAtomic(path string, data []byte) error {
+	return publishFile(path, data, replaceFile)
+}
+
+func publishFile(path string, data []byte, publish func(string, string) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -256,7 +267,7 @@ func writeAtomic(path string, data []byte) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return replaceFile(f.Name(), path)
+	return publish(f.Name(), path)
 }
 
 func lookupHunks(hunks []Hunk) map[string]Hunk {
@@ -401,7 +412,6 @@ func syncReview(r *Review, c Commits, hunks []Hunk, flows, before []Flow, rewrit
 			}
 		}
 	}
-	compare(r)
 }
 
 func withhold(card *Card) {
@@ -415,23 +425,6 @@ func withhold(card *Card) {
 	for i := range card.Claims {
 		if card.Claims[i].Status == "verified" {
 			card.Claims[i].Status = card.Status
-		}
-	}
-}
-
-func compare(r *Review) {
-	r.Undeclared = nil
-	for _, f := range r.Independent {
-		covered := false
-		for _, c := range r.Declared {
-			overlap := slices.ContainsFunc(f.Hunks, func(id string) bool { return slices.Contains(c.Hunks, id) })
-			if (overlap && r.IndependentMatches[f.Key] == c.ID) || (overlap && (f.Key == c.Key || strings.EqualFold(c.Title, f.Title)) && c.Surface == f.Surface) {
-				covered = true
-				break
-			}
-		}
-		if !covered {
-			r.Undeclared = append(r.Undeclared, f)
 		}
 	}
 }

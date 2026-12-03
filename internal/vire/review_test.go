@@ -74,7 +74,7 @@ func TestFingerprintAndFeedbackSurviveCommitAndRebase(t *testing.T) {
 		Trigger: "the form opens", Before: "Seven", After: "Final label", Hunks: []string{h[0].ID}, Status: "inferred"}
 	saved, err := st.update(func(review *Review) error {
 		syncReview(review, c, h, nil, nil, false)
-		return applyRecord(review, Input{Cards: []Card{card}}, h, "author")
+		return applyRecord(review, Input{Cards: []Card{card}}, h)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -130,28 +130,56 @@ func TestHunkFingerprintIgnoresLineNumbersWhitespaceAndCRLF(t *testing.T) {
 	}
 }
 
-func TestIndependentOmissionStaysVisibleAfterRecordingIt(t *testing.T) {
+func TestIndependentPassCanFillReviewCoverage(t *testing.T) {
 	h := []Hunk{{ID: "one", Fingerprint: "first", Path: "views/page", UserVisible: true}, {ID: "two", Fingerprint: "second", Path: "views/help", UserVisible: true}}
-	r := Review{Round: 1}
+	r := Review{Round: 1, TodoHunks: []string{"one", "two"}}
 	first := Card{ID: "one", Key: "first", Kind: "behavior", Title: "First change", Role: "member", Surface: "page", Trigger: "opens", Before: "A", After: "B", Hunks: []string{"one"}}
-	if err := applyRecord(&r, Input{Cards: []Card{first}}, h, "author"); err != nil {
+	if err := applyRecord(&r, Input{Cards: []Card{first}}, h); err != nil {
 		t.Fatal(err)
 	}
 	findings := []Finding{{Key: "first", Surface: "page", Title: "First change", Hunks: []string{"one"}},
 		{Key: "second", Surface: "help", Title: "Help changed", Hunks: []string{"two"}}}
-	if err := applyRecord(&r, Input{Independent: findings, IndependentHunks: []string{"one", "two"}}, h, "review"); err != nil {
+	if err := applyRecord(&r, Input{Independent: findings, IndependentHunks: []string{"one", "two"}}, h); err != nil {
 		t.Fatal(err)
 	}
-	if len(r.Undeclared) != 1 || r.Undeclared[0].Key != "second" {
-		t.Fatalf("wrong undeclared changes: %#v", r.Undeclared)
+	missing := missingCoverage(r, h)
+	if len(missing) != 1 || missing[0].ID != "two" || len(r.TodoHunks) != 0 {
+		t.Fatalf("the independent pass should finish checking the diff, while the second change needs a card: %+v", missing)
 	}
 	second := first
 	second.ID, second.Key, second.Surface, second.Title, second.Hunks = "two", "second", "help", "Help changed", []string{"two"}
-	if err := applyRecord(&r, Input{Cards: []Card{second}}, h, "review"); err != nil {
+	if err := applyRecord(&r, Input{Cards: []Card{second}}, h); err != nil {
 		t.Fatal(err)
 	}
-	if len(missingCoverage(r, h)) != 0 || len(r.Undeclared) != 1 {
-		t.Fatal("the missing card should cover the change while preserving the original flag")
+	if len(missingCoverage(r, h)) != 0 || len(r.Cards) != 2 || len(r.Independent) != 2 {
+		t.Fatal("both changes should be covered by the current review cards")
+	}
+}
+
+func TestSavedReviewDropsRetiredAuthorFieldsOnWrite(t *testing.T) {
+	st := store{dir: t.TempDir(), branch: "feature"}
+	writeTest(t, st.dir, "review.json", `{
+		"schemaVersion": 1, "branch": "feature", "round": 1,
+		"cards": [{"id": "current", "title": "Saved card"}],
+		"feedback": [{"id": "question", "card": "current", "text": "Saved question"}],
+		"declared": [{"id": "old"}], "authorBaseline": true,
+		"undeclared": [{"key": "missed"}], "independentMatches": {"missed": "old"}
+	}`)
+	saved, err := st.update(func(r *Review) error { r.Summary = "Updated summary"; return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Cards) != 1 || saved.Cards[0].ID != "current" || len(saved.Feedback) != 1 || saved.Feedback[0].ID != "question" {
+		t.Fatalf("legacy review lost its card or feedback: %+v", saved)
+	}
+	data, err := os.ReadFile(filepath.Join(st.dir, "review.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"declared"`, `"authorBaseline"`, `"undeclared"`, `"independentMatches"`} {
+		if strings.Contains(string(data), field) {
+			t.Errorf("the saved review still contains %s", field)
+		}
 	}
 }
 

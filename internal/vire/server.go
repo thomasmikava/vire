@@ -42,7 +42,7 @@ var pageAssets = []string{"index.html", "app.js", "style.css", "code-review.js",
 	flowStyleAsset, flowScriptAsset, reviewDOMAsset, reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense}
 
 var pageVersion = func() string {
-	data := []byte("review-hub-8")
+	data := []byte("review-hub-9")
 	for _, name := range pageAssets {
 		asset, _ := readPageAsset(name)
 		data = append(data, asset...)
@@ -548,10 +548,7 @@ func exportReview(s store, dest string, out io.Writer) error {
 	r.LineLookups = nil
 	r.FileViews = nil
 	r.FilePartViews = nil
-	r.Declared = nil
-	r.AuthorBaseline = false
 	r.Independent = []Finding{}
-	r.IndependentMatches = nil
 	r.IndependentHunks = []string{}
 	r.Dismissals = []Dismissal{}
 	r.Scenarios = []Scenario{}

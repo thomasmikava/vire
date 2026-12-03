@@ -66,12 +66,6 @@
         "type": "string"
       }
     },
-    "independentMatches": {
-      "type": "object",
-      "additionalProperties": {
-        "type": "string"
-      }
-    },
     "dismissals": {
       "type": "array",
       "items": {
@@ -440,6 +434,10 @@
         },
         "writes": {
           "type": "boolean"
+        },
+        "afterOnly": {
+          "type": "boolean",
+          "description": "Capture only the head version. Use for a web scenario whose states did not exist on the base version."
         },
         "steps": {
           "type": "array",

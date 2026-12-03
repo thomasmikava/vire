@@ -65,9 +65,12 @@ case "$*" in
 esac
 printf '%s\n' "$mode" > "$VIRE_TEST_DIR/$VIRE_WAKE_EVENT.mode"
 case "$1" in
-  exec) printf '{"type":"thread.started","thread_id":"%s"}\n' "$VIRE_TEST_SESSION" ;;
-  -p) printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$VIRE_TEST_SESSION" ;;
+  exec) profile="$CODEX_HOME"
+        printf '{"type":"thread.started","thread_id":"%s"}\n' "$VIRE_TEST_SESSION" ;;
+  -p) profile="$CLAUDE_CONFIG_DIR"
+      printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$VIRE_TEST_SESSION" ;;
 esac
+printf '%s\n' "$profile" > "$VIRE_TEST_DIR/$VIRE_WAKE_EVENT.profile"
 while [ ! -f "$VIRE_TEST_DIR/$VIRE_WAKE_EVENT.reply" ]; do /bin/sleep 0.02; done
 `
 			if err := os.WriteFile(executable, []byte(script), 0700); err != nil {
@@ -76,9 +79,16 @@ while [ ! -f "$VIRE_TEST_DIR/$VIRE_WAKE_EVENT.reply" ]; do /bin/sleep 0.02; done
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("VIRE_TEST_DIR", bin)
 			t.Setenv("VIRE_TEST_SESSION", savedReviewerSession)
+			profile := "CODEX_HOME"
+			if host == "claude" {
+				profile = "CLAUDE_CONFIG_DIR"
+			}
+			registeredProfile := t.TempDir()
+			t.Setenv(profile, registeredProfile)
 			if err := hub.scheduleReviewer(s, host, r.Commits, true); err != nil {
 				t.Fatal(err)
 			}
+			t.Setenv(profile, t.TempDir())
 			var wakes sync.WaitGroup
 			hub.wakeAgent(t.Context(), s, time.Now(), &wakes)
 			if connection, err := hub.readConnection(s); err != nil || connection.Reviewer == nil ||
@@ -124,6 +134,10 @@ while [ ! -f "$VIRE_TEST_DIR/$VIRE_WAKE_EVENT.reply" ]; do /bin/sleep 0.02; done
 				actual, err := os.ReadFile(filepath.Join(bin, feedback.ID+".mode"))
 				if err != nil || strings.TrimSpace(string(actual)) != mode {
 					t.Fatalf("wanted %s session, got %q: %v", mode, actual, err)
+				}
+				profileUsed, err := os.ReadFile(filepath.Join(bin, feedback.ID+".profile"))
+				if err != nil || strings.TrimSpace(string(profileUsed)) != registeredProfile {
+					t.Fatalf("follow-up agent used the server's environment instead of its registered profile: %q, %v", profileUsed, err)
 				}
 			}
 			if event := readInboxEvent(t, s); event.Status != "empty" {

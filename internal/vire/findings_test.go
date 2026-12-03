@@ -17,12 +17,12 @@ func TestFindingNeedsAnExplicitCurrentDecision(t *testing.T) {
 		Failure: "The checkout page opens with an empty cart.", Hunks: []string{"h1"}}
 	missing := card
 	missing.Failure = " "
-	if err := validateCard(&missing, &Review{}, lookupHunks(hunks), "reviewer"); err == nil {
+	if err := validateCard(&missing, &Review{}, lookupHunks(hunks)); err == nil {
 		t.Fatal("accepted a finding without a failure")
 	}
 	r, err := s.update(func(r *Review) error {
 		r.Round = 1
-		return applyRecord(r, Input{Cards: []Card{card}}, hunks, "reviewer")
+		return applyRecord(r, Input{Cards: []Card{card}}, hunks)
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ func TestFindingNeedsAnExplicitCurrentDecision(t *testing.T) {
 	_, err = s.update(func(r *Review) error {
 		r.Round++
 		hunks[0].Fingerprint = "updated checkout"
-		return applyRecord(r, Input{Cards: []Card{card}}, hunks, "reviewer")
+		return applyRecord(r, Input{Cards: []Card{card}}, hunks)
 	})
 	if err != nil {
 		t.Fatal(err)

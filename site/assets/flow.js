@@ -539,7 +539,7 @@ const VireFlow = (() => {
     };
   }
 
-  function renderStepDetails({ id, titleId, stepId, title, status, text, missingScreenshot, frame, openScreenshots, links = [], onReview }) {
+  function renderStepDetails({ id, titleId, stepId, title, status, text, missingScreenshot, frame, captureContext, openScreenshots, links = [], onReview }) {
     if (!title) return el("div", { id, hidden: true });
     const description = text || {
       new: "This state is new in this branch.",
@@ -562,6 +562,7 @@ const VireFlow = (() => {
         { class: "btn plain compare-screenshots", "aria-haspopup": "dialog", "data-focus": "step-preview:" + stepId + ":compare" })),
       el("div", { class: "insp-body" },
         el("div", { class: "insp-title" }, tag(status), el("h4", { id: titleId, tabindex: "-1" }, title)),
+        captureContext && el("p", { class: "capture-context" }, captureContext),
         el("p", { class: "insp-text" }, description + (missingScreenshot ? " Vire has no screenshot of it." : "")),
         links.length && el("div", { class: "links" }, links.map(([kind, label, run, shotRef, decision]) => el(run ? "button" : "div",
           { class: decision ? "link finding-link" : "link", type: run ? "button" : null, onclick: run,

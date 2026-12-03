@@ -127,32 +127,11 @@
         "$ref": "#/$defs/Finding"
       }
     },
-    "undeclared": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Finding"
-      }
-    },
     "independentHunks": {
       "type": "array",
       "items": {
         "type": "string"
       }
-    },
-    "independentMatches": {
-      "type": "object",
-      "additionalProperties": {
-        "type": "string"
-      }
-    },
-    "declared": {
-      "type": "array",
-      "items": {
-        "$ref": "#/$defs/Card"
-      }
-    },
-    "authorBaseline": {
-      "type": "boolean"
     },
     "dismissals": {
       "type": "array",
@@ -194,7 +173,6 @@
     "evidence",
     "feedback",
     "independent",
-    "undeclared",
     "independentHunks",
     "dismissals",
     "todoHunks",
@@ -1049,6 +1027,10 @@
         "writes": {
           "type": "boolean"
         },
+        "afterOnly": {
+          "type": "boolean",
+          "description": "Capture only the head version. Use for a web scenario whose states did not exist on the base version."
+        },
         "steps": {
           "type": "array",
           "items": {
@@ -1085,6 +1067,9 @@
         "after": {
           "type": "string"
         },
+        "beforeRoute": { "type": "string" },
+        "afterRoute": { "type": "string" },
+        "new": { "type": "boolean" },
         "highlight": {
           "type": "string"
         },

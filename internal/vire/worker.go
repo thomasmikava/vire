@@ -457,23 +457,26 @@ func (w *worker) shot(page pw.Page, title, target string, value *result) error {
 	for _, selector := range append([]string{`input[type="password"]`, `[data-vire-mask]`}, w.job.Config.Masks...) {
 		masks = append(masks, page.Locator(selector))
 	}
-	var png []byte
-	var err error
-	if target == "" {
-		png, err = page.Screenshot(pw.PageScreenshotOptions{
-			Animations: pw.ScreenshotAnimationsDisabled, Mask: masks,
-			MaskColor: pw.String("#b3bbb7"), Caret: pw.ScreenshotCaretHide, Timeout: pw.Float(10000),
-		})
-	} else {
-		png, err = page.Locator(target).Screenshot(pw.LocatorScreenshotOptions{
-			Animations: pw.ScreenshotAnimationsDisabled, Mask: masks,
-			MaskColor: pw.String("#b3bbb7"), Caret: pw.ScreenshotCaretHide, Timeout: pw.Float(10000),
-		})
+	if target != "" {
+		if err := page.Locator(target).ScrollIntoViewIfNeeded(); err != nil {
+			return err
+		}
 	}
+	png, err := page.Screenshot(pw.PageScreenshotOptions{
+		Animations: pw.ScreenshotAnimationsDisabled, Mask: masks,
+		MaskColor: pw.String("#b3bbb7"), Caret: pw.ScreenshotCaretHide, Timeout: pw.Float(10000),
+	})
 	if err != nil {
 		return err
 	}
-	value.Shots = append(value.Shots, artifact{title, png})
+	route := ""
+	if current, err := url.Parse(page.URL()); err == nil && current.Scheme+"://"+current.Host == w.origin {
+		route = redactText(current.EscapedPath(), w.job.Config)
+		if route == "" {
+			route = "/"
+		}
+	}
+	value.Shots = append(value.Shots, artifact{Title: title, Route: route, PNG: png})
 	return nil
 }
 

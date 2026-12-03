@@ -24,7 +24,7 @@ const usage = `Vire reviews what a code change does for users.
   schema [review|record|config|capture-setup|flow]
   snapshot  [--branch NAME] [--base REF] [--adopt]  Save the current working tree
   diff      [--branch NAME] [--base REF] [--changed] [--working]
-  record    [--branch NAME] [--working] [--author|--reviewer] < record.json
+  record    [--branch NAME] [--working] < record.json
   check     [--branch NAME] [--working] [--coverage-only]
   capture   [plan|approve] [--branch NAME] [--wait] [--working]
   capture plan [--branch NAME] [--working] --setup < setup.json
@@ -42,15 +42,15 @@ const usage = `Vire reviews what a code change does for users.
   notes     [--branch NAME] [--working] --item ID
   export    --out NEW_DIRECTORY [--branch NAME] [--working]
   feedback  [--out NEW_DIRECTORY] [--branch NAME] [--working]
+  resource  prepare|ready|cancel|run|list|finish [--branch NAME] [--working]
   clean     [--branch NAME] [--working]
 `
 
 type cliOptions struct {
-	branch, base, out, activity                                        string
-	working, changed, author, hook, noOpen, readOnly, jsonOutput, wait bool
-	adopt, captureSetup                                                bool
-	coverageOnly                                                       bool
-	reviewer                                                           bool
+	branch, base, out, activity                                string
+	working, changed, hook, noOpen, readOnly, jsonOutput, wait bool
+	adopt, captureSetup                                        bool
+	coverageOnly                                               bool
 }
 
 type coverageError struct{ count int }
@@ -118,12 +118,14 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	var o cliOptions
 	flags.StringVar(&o.branch, "branch", "", "branch to review, defaults to the current branch")
 	flags.StringVar(&o.base, "base", "", "base branch or commit")
-	if slices.Contains([]string{"diff", "record", "check", "capture", "review", "inbox", "agent", "reply", "code-note", "lines", "notes", "feedback", "export", "clean"}, command) {
+	if slices.Contains([]string{"diff", "record", "check", "capture", "review", "inbox", "agent", "reply", "code-note", "lines", "notes", "feedback", "export", "resource", "clean"}, command) {
 		flags.BoolVar(&o.working, "working", false, "use the saved working-tree snapshot for this branch")
 	}
 	sub := ""
 	var question, request, claim, reviewerHost, noteItem, lookupID, codeID string
+	var resourceKind, resourceLabel, resourceID string
 	var allFileChanges bool
+	var legacyAuthor, legacyReviewer bool
 	var inbox inboxOptions
 	switch command {
 	case "init", "instructions", "code-note":
@@ -133,8 +135,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		flags.BoolVar(&o.changed, "changed", false, "only hunks awaiting an independent check")
 		flags.BoolVar(&o.readOnly, "read-only", false, "read the diff without updating the review")
 	case "record":
-		flags.BoolVar(&o.author, "author", false, "record original author declarations")
-		flags.BoolVar(&o.reviewer, "reviewer", false, "update review cards without changing original author declarations")
+		// Older installed skills still use these options.
+		flags.BoolVar(&legacyAuthor, "author", false, "deprecated compatibility option")
+		flags.BoolVar(&legacyReviewer, "reviewer", false, "deprecated compatibility option")
 	case "check":
 		flags.BoolVar(&o.hook, "stop-hook", false, "accept Claude Code Stop hook JSON")
 		flags.BoolVar(&o.coverageOnly, "coverage-only", false, "check that changes have cards without requiring capture")
@@ -150,6 +153,13 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		flags.BoolVar(&o.noOpen, "no-open", false, "print the local page URL")
 		flags.BoolVar(&o.jsonOutput, "json", false, "print current review JSON")
 		flags.StringVar(&o.activity, "activity", "", "show this review as reviewing or saved on the reviews page")
+	case "resource":
+		if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+			sub, args = args[0], args[1:]
+		}
+		flags.StringVar(&resourceKind, "kind", "", "scratch, docker-container, docker-volume, or manual")
+		flags.StringVar(&resourceLabel, "label", "", "short resource name for the reviewer")
+		flags.StringVar(&resourceID, "id", "", "resource ID from vire resource prepare")
 	case "reviews":
 		flags.BoolVar(&o.noOpen, "no-open", false, "print the local review list URL")
 	case "inbox":
@@ -185,7 +195,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if o.author && o.reviewer {
+	if legacyAuthor && legacyReviewer {
 		return errors.New("choose --author or --reviewer")
 	}
 	if o.activity != "" && (o.jsonOutput || (o.activity != "reviewing" && o.activity != "saved")) {
@@ -260,6 +270,12 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		}
 	}
 	switch command {
+	case "resource":
+		hub, err := localReviewHub()
+		if err != nil {
+			return err
+		}
+		return hub.resourceCommand(ctx, s, sub, resourceKind, resourceLabel, resourceID, in, out)
 	case "code-note":
 		return saveAgentCodeNote(s, in, out)
 	case "lines":
@@ -426,7 +442,11 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	}
 	var record Input
 	if command == "record" {
-		if err := decode(io.LimitReader(in, 4<<20), &record); err != nil {
+		legacy := struct {
+			*Input
+			IndependentMatches json.RawMessage `json:"independentMatches"`
+		}{Input: &record}
+		if err := decode(io.LimitReader(in, 4<<20), &legacy); err != nil {
 			return fmt.Errorf("record JSON: %w", err)
 		}
 	}
@@ -451,17 +471,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			}
 		}
 		if command == "record" {
-			mode := "review"
-			if o.author {
-				mode = "author"
-			}
-			if o.working {
-				mode = "draft"
-			}
-			if o.reviewer {
-				mode = "reviewer"
-			}
-			return applyRecord(review, record, hunks, mode)
+			return applyRecord(review, record, hunks)
 		}
 		return nil
 	})
@@ -472,7 +482,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	case "diff":
 		return sendDiff(out, res, commits, hunks, o.changed)
 	case "record":
-		return encode(out, map[string]any{"branch": branch, "cards": len(res.Cards), "undeclared": nonNil(res.Undeclared), "path": s.dir})
+		return encode(out, map[string]any{"branch": branch, "cards": len(res.Cards), "path": s.dir})
 	case "check":
 		readiness := captureReadiness(s, res, c, configHash)
 		if o.working && s.dir != committedStore.dir {
@@ -485,7 +495,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 			res.Dismissals = append(res.Dismissals, committed.Dismissals...)
 		}
 		missing := missingCoverage(res, hunks)
-		output := map[string]any{"missing": nonNil(missing), "undeclared": nonNil(res.Undeclared)}
+		output := map[string]any{"missing": nonNil(missing)}
 		if !o.coverageOnly && !o.hook {
 			output["readiness"] = readiness
 			if gaps := unmappedVisualStates(res); len(gaps) > 0 {
@@ -555,7 +565,7 @@ func checkLiveWorkingTree(r repository, committedStore store, saved Review, bran
 		}
 		return nil
 	}
-	if err := encode(out, map[string]any{"missing": missing, "undeclared": nonNil(saved.Undeclared)}); err != nil {
+	if err := encode(out, map[string]any{"missing": missing}); err != nil {
 		return err
 	}
 	if len(missing) > 0 {
@@ -586,7 +596,7 @@ func promoteDraft(r *Review, draft Review, hunks []Hunk) error {
 	if len(promoted.Cards) == 0 && len(promoted.Dismissals) == 0 {
 		return nil
 	}
-	return applyRecord(r, promoted, hunks, "author")
+	return applyRecord(r, promoted, hunks)
 }
 
 func sendDiff(out io.Writer, r Review, c Commits, hunks []Hunk, changed bool) error {

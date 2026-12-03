@@ -14,4 +14,12 @@ For a UI review, look for a route or component preview with synthetic data befor
 
 Ask the project owner to confirm the proposal before writing or running project setup. Use synthetic data, environment variable names for secrets, and a disposable database file or directory under `VIRE_DATA_DIR`. The app and its commands see `VIRE_PORT` and `VIRE_CLOCK`. An app can point side effects at local catchers. The reviewer owns `.vire/config.local.json` and decides in Vire whether to allow an individual plan or automatic sandbox runs for the repository. If a role needs 2FA, use a configured test-account secret or a test-only switch. Ask the reviewer if neither exists.
 
+When authorized to prepare test resources outside Vire’s capture sandbox, open the saved review and register resources from its linked Git worktree. Add `--working` for a working-tree review.
+
+- Run `vire resource prepare --kind scratch --label "Test database"` before writing scratch data. Put test files under the returned `path`.
+- For a dedicated local Docker container or volume, use `--kind docker-container` or `--kind docker-volume`. Create it with the returned `name`, `label` (pass it to Docker with `--label`), and `host` (pass it to Docker with `--host`). Use the resources only for this review worktree.
+- Call `vire resource ready --id ID` once test setup is done and the resource can safely be cleaned later. If creation stopped before producing a resource, call `vire resource cancel --id ID`.
+- On macOS and Linux, start a foreground server with `vire resource run --label "Test app"`, passing a JSON array with the executable and arguments on stdin. The command keeps running with the server, and Vire can stop its process group during cleanup. The process receives its own `VIRE_DATA_DIR`.
+- List resources with `vire resource list`. Use `--kind manual` for test resources that require separate cleanup, such as a standalone database. Give each a descriptive label. Use `vire resource finish --id ID` after cleaning up a manual resource.
+
 Keep product maps in `.vire/flows/*.json`. Use `vire schema flow`, one small map per product area, stable node IDs, and nested maps for larger areas. Keep the skills, any installed hook, project config, and maps in Git. Ignore local settings and reviews.

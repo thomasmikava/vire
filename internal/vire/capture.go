@@ -45,6 +45,7 @@ type captureJob struct {
 
 type artifact struct {
 	Title string `json:"title"`
+	Route string `json:"route,omitempty"`
 	PNG   []byte `json:"png"`
 }
 
@@ -117,7 +118,7 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 		if err := hub.approvePlan(s, plan.ID, false); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(out, "Permission saved. Vire can now run both versions.")
+		_, err = fmt.Fprintln(out, "Permission saved. Vire can now run this capture.")
 		return err
 	}
 	lock, err := s.lock("capture")
@@ -223,7 +224,11 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 	}
 	for _, side := range []struct{ name, commit string }{{"before", r.Commits.MergeBase}, {"after", r.Commits.Head}} {
 		go func() {
-			values, err := captureSide(captureCtx, captureStore, side.commit, plan.Image, seed, captureJob{Config: c, Local: l, Scenarios: current, Commit: side.commit})
+			scenarios := current
+			if side.name == "before" {
+				scenarios = slices.DeleteFunc(slices.Clone(current), func(s Scenario) bool { return s.AfterOnly })
+			}
+			values, err := captureSide(captureCtx, captureStore, side.commit, plan.Image, seed, captureJob{Config: c, Local: l, Scenarios: scenarios, Commit: side.commit})
 			results <- sideResult{side.name, values, err}
 		}()
 	}
@@ -303,6 +308,11 @@ func applyCaptured(r *Review, card *Card) {
 
 func scenarioSet(r Review, c Config) ([]Scenario, error) {
 	byID := map[string]Scenario{}
+	for _, s := range c.Sweep {
+		if s.AfterOnly {
+			return nil, fmt.Errorf("visual sweep scenario %s needs a before and after", s.ID)
+		}
+	}
 	for _, s := range append(slices.Clone(c.Sweep), r.Scenarios...) {
 		if err := validateScenario(s); err != nil {
 			return nil, err
@@ -502,7 +512,7 @@ func buildPlan(ctx context.Context, c Config, l LocalConfig, configHash string, 
 		p.Details["Required web fonts"] = strings.Join(c.WebFonts, ", ")
 	}
 	p.Details["Runner"] = image + " · " + p.Image
-	p.Details["Checkout"] = "Two disposable Git worktrees. App commands run with project files and test data inside the sandbox."
+	p.Details["Checkout"] = "A disposable Git worktree for each captured revision. App commands run with project files and test data inside the sandbox."
 	if hasCommand(c.Checkout) {
 		p.Details["Checkout"] = "The project checkout command provisions each exact revision from its Git archive inside the sandbox."
 		p.Details["Provision checkout"] = commandDescription(c.Checkout)
@@ -637,6 +647,9 @@ type sideResult struct {
 }
 
 func captureSide(ctx context.Context, s store, commit, imageID, seed string, job captureJob) ([]result, error) {
+	if len(job.Scenarios) == 0 {
+		return nil, nil
+	}
 	root := s.captureWorktreeRoot()
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
@@ -801,7 +814,10 @@ func pairEvidence(s store, r Review, scenario Scenario, before, after sideResult
 	e := Evidence{ID: "capture:" + scenario.ID, Scenario: scenario.ID, Title: scenario.Title, Kind: scenario.Kind,
 		Status: "unverified", Base: r.Commits.MergeBase, Head: r.Commits.Head,
 		Sweep: slices.ContainsFunc(c.Sweep, func(s Scenario) bool { return s.ID == scenario.ID })}
-	b := findResult(before, scenario.ID)
+	var b result
+	if !scenario.AfterOnly {
+		b = findResult(before, scenario.ID)
+	}
 	a := findResult(after, scenario.ID)
 	e.Flaky = b.Flaky || a.Flaky
 	if b.Error != "" {
@@ -828,7 +844,7 @@ func pairEvidence(s store, r Review, scenario Scenario, before, after sideResult
 		if title == "" {
 			title = bs.Title
 		}
-		shot := Shot{Title: title}
+		shot := Shot{Title: title, BeforeRoute: bs.Route, AfterRoute: as.Route, New: scenario.AfterOnly}
 		var err error
 		if shot.Before, err = storePNG(s, bs.PNG); err != nil {
 			return e, err

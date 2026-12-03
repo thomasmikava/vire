@@ -11,6 +11,35 @@ import (
 	"testing"
 )
 
+func TestNewScreenCaptureNeedsOnlyHead(t *testing.T) {
+	st := store{dir: t.TempDir()}
+	scenario := Scenario{ID: "receipt", Title: "New receipt", Kind: "web", Route: "/checkout", AfterOnly: true}
+	commits := Commits{MergeBase: "base", Head: "head"}
+	review := Review{Commits: commits, CaptureConfigID: "current"}
+	png := []byte(testSourcePNG(t, 3, 3))
+	before := sideResult{results: []result{{ID: scenario.ID, Shots: []artifact{{Title: "Checkout", Route: "/checkout", PNG: png}}}}}
+	after := sideResult{results: []result{{ID: scenario.ID, Shots: []artifact{{Title: "Receipt", Route: "/receipt", PNG: png}}}}}
+	evidence, err := pairEvidence(st, review, scenario, before, after, Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evidence.Status != "verified" || len(evidence.Shots) != 1 {
+		t.Fatalf("expected one verified head capture, got %+v", evidence)
+	}
+	shot := evidence.Shots[0]
+	if !shot.New || shot.Before != "" || shot.Highlight != "" || shot.AfterRoute != "/receipt" || !hasScreenshotFile(st, shot.After) {
+		t.Fatalf("incorrect new screen capture: %+v", shot)
+	}
+	review.Evidence = []Evidence{evidence}
+	requirement := screenshotRequirement{Scenario: scenario.ID, Frame: 1}
+	if problem := screenshotProblem(st, review, requirement, true, true, false); problem != "" {
+		t.Fatalf("new state should be ready: %s", problem)
+	}
+	if problem := screenshotProblem(st, review, requirement, true, false, false); problem == "" {
+		t.Fatal("an existing state still needs the base screenshot")
+	}
+}
+
 func TestCheckKeepsCheckoutWithNoScreenshotsInDraft(t *testing.T) {
 	r := testRepo(t)
 	t.Chdir(r.root)

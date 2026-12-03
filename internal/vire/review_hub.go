@@ -42,10 +42,11 @@ type reviewLink struct {
 }
 
 type reviewDeletion struct {
-	Drafts map[string]string `json:"drafts"`
+	Drafts  map[string]string `json:"drafts"`
+	Cleanup *cleanupRequest   `json:"cleanup,omitempty"`
 }
 
-var errReviewDeletionChanged = errors.New("The review list or its unsent drafts changed. Close this dialog and open Delete again.")
+var errReviewDeletionChanged = errors.New("The reviews, unsent drafts, or cleanup plan changed. Close this dialog and open Delete again.")
 var errReviewDeliveryActive = errors.New("Wait for the PR action to finish before deleting this review.")
 
 func codeDraftStamp(state codeThreads) string {
@@ -68,11 +69,29 @@ type worktreeReviews struct {
 }
 
 func localReviewHub() (reviewHub, error) {
-	dir, err := os.UserConfigDir()
+	dir, err := accountConfigDir()
 	if err != nil {
-		return reviewHub{}, err
+		return reviewHub{}, fmt.Errorf("locate Vire settings for the OS account: %w", err)
 	}
-	return reviewHub{dir: filepath.Join(dir, "vire")}, nil
+	hub := reviewHub{dir: filepath.Join(dir, "vire")}
+	if old, err := os.UserConfigDir(); err == nil && filepath.IsAbs(old) {
+		legacy := filepath.Join(old, "vire")
+		if !sameHubDirectory(hub.dir, legacy) {
+			if err := hub.importLegacyHub(legacy); err != nil {
+				return hub, fmt.Errorf("import saved Vire catalog: %w", err)
+			}
+		}
+	}
+	return hub, nil
+}
+
+func sameHubDirectory(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	first, errA := os.Stat(a)
+	second, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(first, second)
 }
 
 func reviewRouteID(s store) string {
@@ -99,7 +118,28 @@ func (h reviewHub) register(s store) (string, error) {
 	} else if bound, ok := s.repo.reviewCheckout(s.branch, ""); ok {
 		checkout = bound.checkout
 	}
-	err := writeJSON(h.registration(id), reviewRegistration{
+	s.repo.checkout = checkout
+	location := make(reviewLocations).forStore(s)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	lock, err := h.lockWorktreeCleanup(ctx, location.id())
+	if err != nil {
+		return "", err
+	}
+	defer lock.Close()
+	if _, err := os.Stat(filepath.Join(s.dir, "review.json")); err != nil {
+		return "", fmt.Errorf("open review: %w", err)
+	}
+	current := make(reviewLocations).forStore(s)
+	if current != location {
+		return "", errReviewDeletionChanged
+	}
+	if state, err := h.readCleanupState(location.id()); err == nil && state.RemovalStamp != "" {
+		if _, err := os.Stat(location.checkout); errors.Is(err, os.ErrNotExist) {
+			return "", errors.New("the review worktree was removed")
+		}
+	}
+	err = writeJSON(h.registration(id), reviewRegistration{
 		Root: s.repo.root, Checkout: checkout, Branch: s.branch, Draft: s.draftPath(),
 	})
 	return id, err
@@ -150,6 +190,13 @@ func (h reviewHub) cleanConfirmedReviews(ctx context.Context, reviews []store, c
 			}
 		}
 	}
+	if confirmed != nil && confirmed.Cleanup != nil {
+		lock, err := h.lockWorktreeCleanup(ctx, confirmed.Cleanup.Worktree)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+	}
 	saved := dirs[:0]
 	for _, dir := range dirs {
 		if confirmed != nil {
@@ -177,6 +224,14 @@ func (h reviewHub) cleanConfirmedReviews(ctx context.Context, reviews []store, c
 		return errReviewDeletionChanged
 	}
 	dirs = saved
+	var cleanup worktreeCleanupPlan
+	if confirmed != nil && confirmed.Cleanup != nil {
+		var err error
+		cleanup, err = h.confirmWorktreeCleanup(ctx, *confirmed.Cleanup, dirs, confirmed.Drafts)
+		if err != nil {
+			return err
+		}
+	}
 	for _, dir := range dirs {
 		if err := targets[dir].recoverCaptureWorktrees(ctx, true); err != nil {
 			return err
@@ -191,6 +246,11 @@ func (h reviewHub) cleanConfirmedReviews(ctx context.Context, reviews []store, c
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if cleanup.location.checkout != "" {
+		if err := h.runWorktreeCleanup(ctx, cleanup); err != nil {
+			return err
+		}
+	}
 	for _, dir := range dirs {
 		s := targets[dir]
 		if err := os.RemoveAll(dir); err != nil {
@@ -199,6 +259,9 @@ func (h reviewHub) cleanConfirmedReviews(ctx context.Context, reviews []store, c
 		if err := h.unregister(s); err != nil {
 			return err
 		}
+	}
+	if cleanup.location.checkout != "" {
+		h.finishWorktreeCleanup(cleanup.location.id())
 	}
 	return nil
 }
@@ -473,6 +536,23 @@ func (h reviewHub) ensureServing(ctx context.Context) (string, error) {
 	if version != "" {
 		if err := postPageStop(ctx, base); err != nil {
 			return "", err
+		}
+	} else {
+		// A legacy Vire instance may still own the port. Authenticate against
+		// its saved key before asking it to hand the port over to this catalog.
+		hubs, err := h.importedHubs()
+		if err != nil {
+			return "", err
+		}
+		for _, old := range hubs {
+			key, err := old.readKey()
+			if err != nil || pageVersionAt(ctx, address(key)) == "" {
+				continue
+			}
+			if err := postPageStop(ctx, address(key)); err != nil {
+				return "", err
+			}
+			break
 		}
 	}
 	logPath := filepath.Join(h.dir, "page.log")

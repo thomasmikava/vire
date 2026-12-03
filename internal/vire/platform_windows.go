@@ -7,6 +7,10 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func accountConfigDir() (string, error) {
+	return windows.KnownFolderPath(windows.FOLDERID_RoamingAppData, 0)
+}
+
 func replaceFile(from, to string) error {
 	a, err := windows.UTF16PtrFromString(from)
 	if err != nil {

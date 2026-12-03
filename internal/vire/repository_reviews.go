@@ -247,9 +247,15 @@ func (h reviewHub) serveReviewSetDeletion(w http.ResponseWriter, r *http.Request
 		http.Error(w, "Confirm which reviews to delete.", http.StatusBadRequest)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	timeout := 2 * time.Second
+	if confirmed.Cleanup != nil {
+		timeout = 45 * time.Second
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(50 * time.Second))
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	if err := h.cleanConfirmedReviews(ctx, matches, &confirmed); err != nil {
+		var cleanupFailure worktreeCleanupError
 		switch {
 		case errors.Is(err, errReviewDeletionChanged):
 			http.Error(w, err.Error(), http.StatusPreconditionFailed)
@@ -259,6 +265,8 @@ func (h reviewHub) serveReviewSetDeletion(w http.ResponseWriter, r *http.Request
 			http.Error(w, errCaptureWorktreeCleanup.Error(), http.StatusConflict)
 		case errors.Is(err, errReviewContainsCheckout):
 			http.Error(w, errReviewContainsCheckout.Error(), http.StatusConflict)
+		case errors.As(err, &cleanupFailure):
+			http.Error(w, err.Error(), http.StatusConflict)
 		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
 			http.Error(w, "A review is busy. Try again when the current operation finishes.", http.StatusConflict)
 		default:

@@ -6,6 +6,7 @@ const { createDiagram, positionFlowLabels, stepTitle, renderStepDetails, narrowF
 const $ = id => document.getElementById(id);
 const staticReview = Boolean(window.VIRE_REVIEW);
 const reloaded = performance.getEntriesByType("navigation")[0]?.type === "reload";
+const initialEvidence = new URLSearchParams(location.search).get("evidence");
 const keyPath = /^\/([a-f0-9]{36})\//;
 const reviewPagePath = location.pathname.replace(keyPath, "/");
 const reviewsHome = !staticReview && reviewPagePath === "/";
@@ -14,7 +15,19 @@ const reviewBase = reviewsRoot && new URL(reviewPagePath.slice(1), reviewsRoot);
 const cleanReviewLinks = location.pathname === reviewPagePath;
 const KINDS = ["finding", "behavior", "decision", "data", "state", "architecture", "not-verified"];
 const KIND_LABEL = { finding: "Finding", behavior: "Behavior", decision: "Decision", data: "Data", state: "State", architecture: "Architecture", "not-verified": "Not verified" };
-const STATES = ["empty", "loading", "error", "no permission", "very long text", "many items", "narrow width", "other languages", "right-to-left"];
+const ITEM_KIND_TITLE = { decision: "Product decision", data: "Data change", state: "Test coverage" };
+const STATE_CHECK = {
+  empty: "What users see when there’s nothing to show.",
+  loading: "What happens while content loads.",
+  error: "What happens when something goes wrong.",
+  "no permission": "What happens when someone doesn’t have access.",
+  "very long text": "What happens when text is very long.",
+  "many items": "What happens when there are many items.",
+  "narrow width": "How the screen looks at a narrow width, such as on a phone.",
+  "other languages": "How the app works in other languages.",
+  "right-to-left": "How the app looks in languages that read from right to left."
+};
+const STATES = Object.keys(STATE_CHECK);
 const TONE = { approve: "var(--approval-fill)", question: "var(--question-fill)", change: "var(--change-fill)",
   "request-fix": "var(--change-fill)", "accept-risk": "var(--approval-fill)" };
 const WORD = { approve: "Approved", question: "Question posted", change: "Change requested",
@@ -200,9 +213,6 @@ const isTodo = card => card.change !== "removed" && card.round > review.reviewed
 const todoCards = () => orderedReviewCards(cards().filter(isTodo));
 const earlierCards = () => sortCards(cards().filter(card => !isTodo(card)));
 const decidable = card => card && !staticReview && card.change !== "pending" && card.change !== "removed";
-function undeclaredKeys() { return new Set(arr(review.undeclared).map(f => f.key)); }
-function isUndeclared(card) { const keys = undeclaredKeys(); return keys.has(card.key) || keys.has(card.id); }
-
 function evidenceFor(card) {
   const references = arr(card.scenarios);
   const rankOf = e => { const i = references.indexOf(e.scenario); return i < 0 ? references.length : i; };
@@ -217,12 +227,25 @@ function sweepItems() {
 function itemById(id) {
   return cardById(id) || sweepItems().find(item => item.id === id);
 }
+function screenshotFrame(e, shot, n) {
+  const scenario = arr(review.scenarios).find(s => s.id === e.scenario);
+  const ref = e.scenario + "#" + n;
+  const steps = arr(review.journeys).flatMap(journey => arr(journey.steps)).filter(step => arr(step.shots).includes(ref));
+  const isNew = shot.new || scenario?.afterOnly || Boolean(steps.length && steps.every(step => step.new));
+  const before = !isNew && shot.before;
+  const cropped = !shot.beforeRoute && !shot.afterRoute && Boolean(arr(scenario?.steps).filter(step => step.action === "shot")[n - 1]?.target);
+  const start = scenario?.route?.split(/[?#]/)[0];
+  const route = shot.afterRoute || shot.beforeRoute;
+  const paths = before && shot.beforeRoute && shot.afterRoute && shot.beforeRoute !== shot.afterRoute ? shot.beforeRoute + " → " + shot.afterRoute : route;
+  const context = [cropped && "Cropped capture", paths ? "Page " + paths : start && "Started at " + start, scenario?.role].filter(Boolean).join(" · ");
+  return { ...shot, new: isNew, before, highlight: before && shot.after && shot.highlight, context, cropped,
+    kind: "shot", key: e.id + "#" + n, e, n, title: shot.title || e.title };
+}
 function framesFor(item) {
   const frames = [];
   for (const e of item.sweep ? [item.sweep] : evidenceFor(item)) {
     if (e.text) frames.push({ kind: "text", key: e.id, e, title: e.title, label: e.text.label, before: e.text.before, after: e.text.after });
-    arr(e.shots).forEach((shot, i) => frames.push({ ...shot, kind: "shot", key: e.id + "#" + (i + 1), e, n: i + 1,
-      title: shot.title || e.title }));
+    arr(e.shots).forEach((shot, i) => frames.push(screenshotFrame(e, shot, i + 1)));
     if (!e.text && !arr(e.shots).length) frames.push({ kind: "missing", key: e.id, e, title: e.title });
   }
   if (!frames.length && !item.sweep && arr(item.scenarios).length)
@@ -368,8 +391,9 @@ function resolveShot(ref) {
   const at = ref.lastIndexOf("#");
   const scenario = ref.slice(0, at), n = Number(ref.slice(at + 1));
   const e = arr(review.evidence).find(x => x.scenario === scenario && x.status !== "unverified" && arr(x.shots).length >= n);
-  const shot = e?.shots[n - 1];
-  return shot?.before || shot?.after ? { ref, e, n, shot: { ...shot, title: shot.title || e.title } } : null;
+  if (!e?.shots[n - 1]) return null;
+  const shot = screenshotFrame(e, e.shots[n - 1], n);
+  return shot.before || shot.after ? { ref, e, n, shot } : null;
 }
 // Vire decides how a step looks: New comes from the agent, Changed and Same from pixel diffs.
 function stepInfo(j, step) {
@@ -384,7 +408,7 @@ function stepInfo(j, step) {
   const otherOutcomes = outcomes ? outcomes + (outcomes === 1 ? " outcome" : " outcomes") : "";
   const findingCue = findings.length ? findings.length + (findings.length === 1 ? " finding" : " findings") : "";
   let status;
-  if (step.new) status = "new";
+  if (step.new || shots.length && shots.every(s => s.shot.new)) status = "new";
   else if (shots.some(s => s.shot.changedPixels > 0)) status = "changed";
   else if (shots.length) status = "same";
   else if (arr(step.cards).length || effects.length) status = "changed";
@@ -481,8 +505,26 @@ function scrollReviewToTop() {
 }
 
 function revealInitialReviewLocation() {
-  if (reloaded && S.view === "summary" && !S.code) scrollReviewToTop();
+  if (!S.code && S.view !== "summary") revealEvidence(initialEvidence);
+  else if (reloaded && S.view === "summary" && !S.code) scrollReviewToTop();
   else revealSelectedStep();
+}
+
+const evidenceElementId = key => "evidence-" + encodeURIComponent(key);
+function revealEvidence(key) {
+  const stage = key && $(evidenceElementId(key));
+  if (!stage) return;
+  stage.scrollIntoView({ block: "start" });
+  const earlier = Array.from(stage.parentElement.children);
+  const pending = earlier.slice(0, earlier.indexOf(stage)).flatMap(box => Array.from(box.querySelectorAll("img")))
+    .filter(img => !img.complete);
+  if (!pending.length) return;
+  // A deep link can open before earlier lazy images take up their final space.
+  const address = location.href;
+  for (const img of pending) img.loading = "eager";
+  Promise.allSettled(pending.map(img => img.decode())).then(() => {
+    if (location.href === address) $(stage.id)?.scrollIntoView({ block: "start" });
+  });
 }
 
 let pendingReviewRender = false;
@@ -801,18 +843,29 @@ function confirmReviewDeletion(scope, entry, list) {
     : ["This permanently removes the reviews listed under ", location, ", including their screenshots, feedback, and notes."];
   const dialog = el("dialog", { class: "delete-review-dialog", "aria-labelledby": "delete-review-title",
     "aria-describedby": "delete-review-description delete-review-scope" });
+  const canOfferCleanup = !scope.tree.primary && !scope.tree.legacy && entries.length === scope.tree.reviews.length;
+  const cleanup = canOfferCleanup && el("input", { type: "checkbox", disabled: true, "aria-describedby": "delete-cleanup-status" });
+  const cleanupStatus = el("p", { id: "delete-cleanup-status", class: "cleanup-status", role: "status", hidden: true });
+  const cleanupDetails = el("div", { class: "cleanup-details", hidden: true });
+  const reviewOnlyScope = entry ? "You keep your Git branch and all changes in the repository."
+    : "You keep your Git branches, repository changes, and AI review instructions.";
+  const deleteScope = el("p", { id: "delete-review-scope" }, reviewOnlyScope);
+  let plan;
   const error = el("p", { class: "delete-review-error", role: "alert", hidden: true });
   const cancel = btn("Cancel", () => dialog.close(), { autofocus: true });
   const remove = btn(label, async () => {
+    const requested = cleanup?.checked && plan?.stamp ? { worktree: scope.tree.id, stamp: plan.stamp } : null;
     cancel.disabled = remove.disabled = true;
-    remove.textContent = "Deleting…";
+    if (cleanup) cleanup.disabled = true;
+    remove.textContent = requested ? "Cleaning up…" : "Deleting…";
     error.hidden = true;
     try {
-      await post(entry ? entry.path + "delete" : worktreeResource(scope.tree, "delete-reviews"), { drafts: confirmed });
+      await post(entry ? entry.path + "delete" : worktreeResource(scope.tree, "delete-reviews"),
+        { drafts: confirmed, ...(requested && { cleanup: requested }) });
     } catch (failure) {
       error.textContent = failure.message.trim() || "Vire could not delete this review.";
       error.hidden = false;
-      remove.textContent = label;
+      updateCleanupLabel();
       cancel.disabled = false;
       if (failure.status === 412) {
         cancel.textContent = "Close";
@@ -821,18 +874,54 @@ function confirmReviewDeletion(scope, entry, list) {
       } else {
         remove.disabled = false;
         remove.focus();
+        if (requested) await loadCleanup();
       }
       return;
     }
     dialog.close();
     $("content").focus({ preventScroll: true });
     await loadReviewList(list);
-    toast(entry ? "Review deleted." : "All reviews deleted.");
+    const manual = requested && arr(plan.resources).filter(resource => resource.status === "manual");
+    toast(requested ? (manual.length ? "Worktree removed. Manual cleanup remains for " + manual.map(resource => resource.label).join(", ") + "."
+      : "Worktree and review data removed.") : entry ? "Review deleted." : "All reviews deleted.");
   }, { class: "btn delete-review-confirm" });
+  function updateCleanupLabel() {
+    remove.textContent = cleanup?.checked ? (entry ? "Delete review and clean up" : "Delete reviews and clean up") : label;
+    cleanupDetails.hidden = !cleanup?.checked;
+    deleteScope.textContent = cleanup?.checked ? "Vire will remove the checkout and its managed resources." : reviewOnlyScope;
+  }
+  async function loadCleanup() {
+    cleanup.disabled = true;
+    try {
+      const response = await fetch(worktreeResource(scope.tree, "cleanup"));
+      if (!response.ok) throw new Error("Vire couldn’t check the worktree.");
+      const current = await response.json();
+      if (!dialog.open || cancel.disabled) return;
+      plan = current;
+      cleanupStatus.textContent = plan.blocker || "";
+      cleanup.disabled = !plan.stamp;
+      fill(cleanupDetails, el("p", {}, plan.removed ? "Worktree already removed" : el("code", {}, plan.path)),
+        arr(plan.resources).length && el("ul", {}, plan.resources.map(resource => {
+          const label = el("span", {}, resource.label);
+          const status = resource.status === "manual" ? "Manual cleanup" : resource.status === "done" ? "Cleaned up" : "";
+          const result = status && el("span", { class: "cleanup-result" }, status);
+          return el("li", {}, resource.location ? el("details", {},
+            el("summary", {}, label, result), el("code", {}, resource.location)) : el("p", {}, label, result));
+        })));
+    } catch (failure) {
+      if (!dialog.open || cancel.disabled) return;
+      plan = null;
+      cleanupStatus.textContent = failure.message;
+    }
+    if (cleanup.disabled) cleanup.checked = false;
+    cleanupStatus.hidden = !cleanupStatus.textContent;
+    updateCleanupLabel();
+  }
+  if (cleanup) cleanup.addEventListener("change", updateCleanupLabel);
   fill(dialog, el("h2", { id: "delete-review-title" }, label + "?"),
     el("p", { id: "delete-review-description" }, description, drafts > 0 && " This also deletes " + drafts + (drafts === 1 ? " unsent draft." : " unsent drafts.")),
-    el("p", { id: "delete-review-scope" }, entry ? "You keep your Git branch and all changes in the repository."
-      : "You keep your Git branches, repository changes, and AI review instructions."),
+    deleteScope,
+    canOfferCleanup && el("div", { class: "delete-cleanup" }, el("label", {}, cleanup, "Also clean up " + scope.name), cleanupStatus, cleanupDetails),
     error, el("div", { class: "review-dialog-actions" }, cancel, remove));
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   dialog.addEventListener("cancel", event => {
@@ -840,6 +929,7 @@ function confirmReviewDeletion(scope, entry, list) {
   });
   document.body.append(dialog);
   dialog.showModal();
+  if (canOfferCleanup) loadCleanup();
 }
 
 async function editReviewInstructions(repo, list) {
@@ -1038,7 +1128,6 @@ function ringFor(v) {
 function rowNote(card) {
   if (card.change === "removed") return ["", "Removed"];
   if (card.change === "pending") return ["", "Waiting for an update"];
-  if (isUndeclared(card)) return ["warn", "Not listed by the author"];
   if (card.change === "changed" && review.reviewedRound > 0 && card.round > review.reviewedRound) return ["moved", "Changed since your review"];
   const question = feedbackFor(card).findLast(f => f.action === "question" && f.revision === card.revision);
   if (question) return feedbackStatus(question);
@@ -1107,7 +1196,7 @@ function capturePlanPending() {
 
 const captureSetupLabel = "Review before-and-after setup";
 const capturePrompts = {
-  "set-up": ["Copy setup prompt", "Set up real paired screenshot capture for this Vire review. Work out how to start the real app and seed test data from the project’s scripts and fixtures. Record the missing web scenarios and use vire capture plan --setup for a review-specific setup. Use the repository’s Vire capture setting."],
+  "set-up": ["Copy setup prompt", "Set up real screenshots that show the surrounding page. Pair changed states and use afterOnly for new states. Work out how to start the real app and seed test data from the project’s scripts and fixtures. Record the missing web scenarios and use vire capture plan --setup for a review-specific setup. Use the repository’s Vire capture setting."],
   prepare: ["Copy planning prompt", "Prepare the capture plan for the missing before and after screenshots in this Vire review. Tell me when the plan is ready."],
   capture: ["Copy capture prompt", "Run Vire capture for this review and check that all required states have a before and after screenshot."],
   retry: ["Copy retry prompt", "Retry Vire capture for this review, diagnose the failure, and verify that both sides were captured."]
@@ -1254,13 +1343,13 @@ function renderReviewEvidence(pane, focus = false) {
         await post("approve", { id: plan.id, ...(remember?.checked && { remember: true }) });
         dialog.close();
         await refresh();
-        toast(remember?.checked ? "Automatic runs enabled for this repository." : "Permission saved. Vire can now run both versions.");
+        toast(remember?.checked ? "Automatic runs enabled for this repository." : "Permission saved. Vire can now run this capture.");
       } catch (error) { showError(error.message); }
       finally { approve.disabled = false; }
     }, true);
     const reasons = arr(plan.askReasons);
     body = [
-      el("p", {}, "Vire will run both versions of the project on your computer to collect screenshots or other results for this review. Check the commands, test data, and outside services below."),
+      el("p", {}, "Vire will run the versions needed to collect evidence on your computer. Check the commands, test data, and outside services below."),
       reasons.length && el("div", { class: "capture-ask-reasons" },
         el("p", {}, "This run needs its own approval."), el("ul", {}, reasons.map(reason => el("li", {}, reason)))),
       el("div", { class: "capture-approval-panel" },
@@ -1413,7 +1502,7 @@ function renderSummary() {
   const grouped = hasQuickReview();
   const hasChanges = cards().some(card => card.change !== "removed") ||
     arr(review.groups).some(group => group.table || group.description) ||
-    sweepItems().length || arr(review.undeclared).length;
+    sweepItems().length;
   const pending = arr(review.feedback).filter(f => isWebFollowUp(f) && !f.answer).length;
   for (const id of S.flowZoom.keys()) if (!list.some(j => j.id === id)) S.flowZoom.delete(id);
   if (!list.length) Object.assign(S, { journey: null, step: null, full: false });
@@ -1438,15 +1527,9 @@ function renderSummary() {
 
 function renderChangeList() {
   const groups = reviewGroups(cards().filter(card => card.change !== "removed"), true);
-  const loose = arr(review.undeclared).filter(f => !cards().some(card => card.key === f.key || card.id === f.key));
-  const extras = [
-    ...sweepItems().map(item => el("button", { type: "button", class: "tile changed", onclick: () => go(item.id) },
-      el("span", { class: "tile-top" }, tag("changed", "Visual sweep")),
-      el("span", { class: "tile-title" }, item.title), el("span", { class: "tile-sub" }, "Captured to catch side effects. Nothing to approve."))),
-    ...loose.map(f => el("div", { class: "tile" },
-      el("span", { class: "tile-top" }, el("span", { class: "flag" }, icon("flag", 12), "Not listed by the author")),
-      el("span", { class: "tile-title" }, f.title), el("span", { class: "tile-sub" }, "Found in the diff. The agent has not described it yet.")))
-  ];
+  const extras = sweepItems().map(item => el("button", { type: "button", class: "tile changed", onclick: () => go(item.id) },
+    el("span", { class: "tile-top" }, tag("changed", "Visual sweep")),
+    el("span", { class: "tile-title" }, item.title), el("span", { class: "tile-sub" }, "Captured to catch side effects. Nothing to approve.")));
   return el("section", { class: "stack", "aria-labelledby": "all-changes-title" },
     el("header", { class: "change-list-header" },
       el("h1", { id: "all-changes-title", tabindex: "-1" }, "All changes"),
@@ -1562,6 +1645,7 @@ function openAt(id, key) {
   if (key) S.frame.set(id, key);
   else S.frame.delete(id);
   go(id);
+  revealEvidence(key);
 }
 
 function renderInspector(j, lay, stepId) {
@@ -1601,6 +1685,7 @@ function renderInspector(j, lay, stepId) {
   return renderStepDetails({
     id, titleId, stepId: step.id, status: i.status, title: step.title, text: step.note, missingScreenshot: i.noShot,
     frame: shot && { before: shot.before && reviewResource(shot.before), after: shot.after && reviewResource(shot.after) },
+    captureContext: shot?.context,
     openScreenshots: (trigger, side) => showScreenshots(shot, trigger, side),
     links, onReview: target && target.card.kind !== "finding" ? () => openAt(target.card.id, target.key) : null
   });
@@ -1612,28 +1697,30 @@ function itemNotes(card) {
   const notes = [];
   if (card.change === "pending") notes.push(["", "clock", "The code behind this changed. Vire is waiting for the agent to describe it again."]);
   if (card.change === "removed") notes.push(["", "clock", "This change is no longer in the branch."]);
-  if (isUndeclared(card)) notes.push(["warn", "flag", "The author didn't list this. A separate read of the diff found it."]);
   const older = feedbackFor(card).findLast(f => f.revision < card.revision && (f.action === "suggest" || f.action === "request-fix") && f.text);
   if (older) notes.push(["ask", verdictIcon(VERDICT[older.action]),
     "You asked for a change: “" + older.text + "” This has changed since."]);
   return notes;
 }
-function pairText(card) {
+function itemPairRows(card) {
   if (card.before || card.after) return [["Before", card.before || "—"], ["Now", card.after || "—"]];
-  if (card.case || card.choice) return [["Case", card.case || "—"], ["Chosen", card.choice || "—"]];
-  if (card.existing || card.stored) return [["Existing", card.existing || "—"], ["Stored", card.stored || "—"]];
-  if (card.state) return [["State", card.state], ["Result", card.checked ? "Checked" : card.reason || "Not checked"]];
+  if (card.case || card.choice) return [
+    ["What did the team have to decide?", card.case || "—"], ["What did the team decide?", card.choice ? el("strong", {}, card.choice) : "—"]
+  ];
+  if (card.existing || card.stored) return [
+    ["What happens to data already saved?", card.existing || "—"], ["What will the app save?", card.stored || "—"]
+  ];
+  if (card.state) return [
+    ["What did we want to check?", STATE_CHECK[card.state] || card.state],
+    ["Was it checked?", [el("strong", {}, card.checked ? "Yes." : "No."), !card.checked && card.reason && " " + card.reason]]
+  ];
   return [];
 }
 function renderPairText(card) {
-  const pair = pairText(card);
+  const pair = itemPairRows(card);
   if (!pair.length) return null;
-  const comparison = Boolean(card.before || card.after);
-  return el("dl", { class: comparison ? "before-after" : "pair-text" }, pair.map(([label, text], index) => {
-    const tone = index === 1 ? "now" : null;
-    const fields = [el("dt", { class: tone }, label), el("dd", { class: tone }, text)];
-    return comparison ? el("div", { class: tone }, fields) : fields;
-  }));
+  const className = card.before || card.after ? "item-pair before-after" : "item-pair";
+  return el("dl", { class: className }, pair.map(([label, answer]) => el("div", {}, el("dt", {}, label), el("dd", {}, answer))));
 }
 function detailRows(card) {
   const t = review.ticket || {};
@@ -1825,6 +1912,8 @@ function renderNoteEditor(dialog, item, data) {
 function renderItem(item) {
   const card = item.sweep ? null : item;
   const finding = card?.kind === "finding";
+  const kindTitle = ITEM_KIND_TITLE[card?.kind];
+  const title = el("h1", {}, item.title);
   const frames = framesFor(item);
   const shot = finding && frames.find(frame => frame.kind === "shot" && frame.e.status !== "unverified" &&
     !frame.e.flaky && (frame.before || frame.after));
@@ -1835,11 +1924,14 @@ function renderItem(item) {
   const head = el("div", { class: "item-head" },
     card && itemNotes(card).map(([cls, name, text]) => el("p", { class: "note " + cls }, icon(name, 15, 1.8), text)),
     item.sweep && el("p", { class: "note" }, icon("clock", 15, 1.8), "Visual sweep: Vire captured this page to catch side effects. There is nothing to approve."),
-    el("div", { class: "item-title" }, el("h1", {}, item.title),
+    el("div", { class: "item-title" }, kindTitle ? el("div", { class: "item-heading" }, el("p", { class: "item-kind" }, kindTitle), title) : title,
       (codeButton || viewShots || notesButton) && el("div", { class: "item-tools" }, viewShots, codeButton, notesButton)),
     finding ? renderFindingFacts(card) : card && renderPairText(card));
   const parts = [head, card && !staticReview && renderConversation(card)];
-  if (frames.length) parts.push(renderStage(item, frames));
+  if (frames.length) {
+    S.frame.set(item.id, currentFrame(item, frames).key);
+    parts.push(el("div", { class: "evidence-stack" }, frames.map(frame => renderStage(item, frame))));
+  }
   else S.frame.delete(item.id);
   parts.push(captureStatusNotice());
   if (card) {
@@ -1867,34 +1959,32 @@ function renderFindingFacts(card) {
     ].map(([kind, label, value]) => el("div", { class: kind }, el("dt", {}, label), el("dd", {}, value)))));
 }
 
-function renderStage(item, frames) {
-  const f = currentFrame(item, frames);
-  const index = frames.indexOf(f);
-  S.frame.set(item.id, f.key);
-  const setFrame = i => { S.frame.set(item.id, frames[i].key); S.box = S.box && S.box.key === frames[i].key ? S.box : null; render(); };
+function renderStage(item, f) {
+  const id = evidenceElementId(f.key);
+  const titleId = id + "-title";
   const isShot = f.kind === "shot" && Boolean(f.before || f.after);
   const isText = f.kind === "text";
   const fullText = S.fullText.has(f.key);
-  const can = { pair: true, swipe: isShot && Boolean(f.before && f.after), diff: isShot && Boolean(f.highlight) };
-  const mode = S.marking ? "pair" : can[S.mode] ? S.mode : "pair";
-  const title = frames.length > 1 ? el("label", { class: "frame-picker" }, "Evidence",
-    el("select", { "data-focus": "frame-picker", onchange: event => setFrame(event.currentTarget.selectedIndex) },
-      frames.map((frame, i) => el("option", { selected: i === index }, (i + 1) + ". " + frame.title)))) : f.title;
+  const paired = isShot && Boolean(f.before && f.after);
+  const modes = [["pair", "Side by side"], ["swipe", "Swipe"], ...(f.highlight ? [["diff", "Pixel diff"]] : [])];
+  const mode = !S.marking && S.frame.get(item.id) === f.key && paired && modes.some(([key]) => key === S.mode) ? S.mode : "pair";
   const head = el("div", { class: "stage-head" },
-    el("div", { class: "frame-title" }, title,
-      f.kind === "shot" && f.changedPixels === 0 && el("span", { class: "muted" }, "No change"),
+    el("div", { class: "frame-heading" }, el("div", { class: "frame-title" },
+      el("h2", { id: titleId }, f.title),
+      paired && f.changedPixels === 0 && el("span", { class: "muted" }, "No change"),
       isText && f.label && el("span", { class: "muted" }, f.label)),
+    f.context && el("p", { class: "capture-context" }, f.context)),
     el("div", { class: "grow" }),
     isText && el("div", { class: "tabs", role: "group", "aria-label": "Text comparison" },
       [["Changes", false], ["Full text", true]].map(([label, full]) => btn(label, () => {
         if (full === fullText) return;
         if (full) S.fullText.add(f.key); else S.fullText.delete(f.key);
         render();
-      }, { class: "seg", "aria-pressed": String(full === fullText), "data-focus": "text-mode:" + full }))),
-    isShot && el("div", { class: "tabs", role: "group", "aria-label": "How to compare" },
-      [["pair", "Side by side"], ["swipe", "Swipe"], ["diff", "Pixel diff"]].map(([key, label]) => el("button", { type: "button", class: "seg",
-        "aria-pressed": String(mode === key), disabled: !can[key], "data-focus": "mode:" + key,
-        onclick: () => { S.mode = key; S.marking = false; render(); } }, label))),
+      }, { class: "seg", "aria-pressed": String(full === fullText), "data-focus": "text-mode:" + f.key + ":" + full }))),
+    paired && el("div", { class: "tabs", role: "group", "aria-label": "How to compare" },
+      modes.map(([key, label]) => el("button", { type: "button", class: "seg",
+        "aria-pressed": String(mode === key), "data-focus": "mode:" + f.key + ":" + key,
+        onclick: () => { S.frame.set(item.id, f.key); S.mode = key; S.marking = false; render(); } }, label))),
     isShot && !S.marking && btn([icon("full", 15), "Enlarge"], event => showScreenshots(f, event.currentTarget, mode),
       { class: "btn", "aria-haspopup": "dialog", "data-focus": "stage-preview:" + f.key }));
   let body;
@@ -1909,7 +1999,7 @@ function renderStage(item, frames) {
     f.e?.problem && (isShot || isText) && el("p", { class: "stage-note warn" }, f.e.problem),
     f.e && f.e.flaky && el("p", { class: "stage-note warn" }, "Captures of this differed between runs, so treat it as unsure.")
   ];
-  return el("section", { class: "stage", "aria-label": "What Vire captured" }, head, el("div", { class: "stage-in" }, body, notes));
+  return el("section", { id, class: "stage", "aria-labelledby": titleId }, head, el("div", { class: "stage-in" }, body, notes));
 }
 
 function fullTextEvidence({ before, after }) {
@@ -2058,11 +2148,11 @@ function screenshotButton(frame, view, attrs, ...children) {
 }
 function showScreenshots(frame, trigger, initialView = "pair") {
   const dialog = $("screenshot-dialog");
-  const sides = [["before", "Before", "ArrowLeft"], ["after", "After", "ArrowRight"]].filter(([key]) => frame[key]);
+  const sides = [["before", "Before", "ArrowLeft"], ["after", frame.new ? "New screen" : "After", "ArrowRight"]].filter(([key]) => frame[key]);
   const paired = sides.length === 2;
   const views = [...sides];
   if (paired) views.push(["pair", "Compare"], ["swipe", "Swipe"]);
-  if (paired || frame.highlight) views.push(["diff", "Pixel diff"]);
+  if (frame.highlight) views.push(["diff", "Pixel diff"]);
   const images = el("div", { class: "screenshot-images" }, sides.map(([key, label]) =>
     el("figure", { "data-side": key }, el("figcaption", {}, label), el("img", { src: reviewResource(frame[key]), alt: label + ": " + frame.title }))));
   const swipe = paired && swipeView(frame, S.swipe);
@@ -2098,7 +2188,8 @@ function showScreenshots(frame, trigger, initialView = "pair") {
     event.preventDefault();
     if (currentView !== side[0]) selectView(side[0]);
   };
-  fill(dialog, el("div", { class: "screenshot-head" }, el("h2", { id: "screenshot-title" }, frame.title),
+  fill(dialog, el("div", { class: "screenshot-head" }, el("div", { class: "screenshot-heading" },
+    el("h2", { id: "screenshot-title" }, frame.title), frame.context && el("p", { class: "capture-context" }, frame.context)),
     controls && el("div", { class: "screenshot-tools" }, controls, flip),
     closeDialogButton(dialog)), el("div", { class: "screenshot-body" }, images, swipe, pixels), viewStatus);
   selectView(initialView === "pair" && !paired ? sides[0][0] : initialView);
@@ -2110,16 +2201,16 @@ function showScreenshots(frame, trigger, initialView = "pair") {
   if (paired) dialog.addEventListener("keydown", switchWithArrow);
 }
 function pairView(f) {
+  const afterLabel = f.new ? "New screen" : "After";
+  const shotClass = "shot" + (f.cropped ? " cropped-shot" : "");
   const open = side => screenshotButton(f, "pair", {
-    class: "shot shot-button", "aria-label": "Open " + side + " screenshot", "data-focus": "frame-preview:" + f.key + ":" + side
-  }, shotImg(f[side], ""), screenshotExpandIcon());
-  const after = f.after && (S.marking ? el("div", { class: "shot" }, shotImg(f.after, "After: " + f.title)) : open("after"));
+    class: shotClass + " shot-button", "aria-label": "Open " + side + " screenshot", "data-focus": "frame-preview:" + f.key + ":" + side
+  }, shotImg(f[side], "", { loading: "lazy" }), screenshotExpandIcon());
+  const after = f.after && (S.marking ? el("div", { class: shotClass }, shotImg(f.after, afterLabel + ": " + f.title)) : open("after"));
   if (after) markable(after, f);
-  return el("div", { class: "pair" },
-    el("figure", {}, el("figcaption", {}, "Before"),
-      f.before ? open("before") : el("div", { class: "shot missing" }, "Not on the old version")),
-    el("figure", {}, el("figcaption", { class: "after" }, "After", S.marking && el("span", { class: "mark-hint" }, "Drag to mark an area")),
-      after || el("div", { class: "shot missing problem-text" }, "No after screenshot")));
+  return el("div", { class: f.before && after ? "pair" : "pair single" },
+    f.before && el("figure", {}, el("figcaption", {}, "Before"), open("before")),
+    after && el("figure", {}, el("figcaption", { class: "after" }, afterLabel, S.marking && el("span", { class: "mark-hint" }, "Drag to mark an area")), after));
 }
 function markable(container, frame) {
   const box = el("div", { class: "box", hidden: true });
@@ -2145,6 +2236,7 @@ function markable(container, frame) {
     start = null;
     if (b.width > 0.015 && b.height > 0.015) {
       S.box = { ...b, key: frame.key, image: frame.after };
+      S.frame.set(S.view, frame.key);
       S.marking = false;
       render();
     } else paint(S.box && S.box.key === frame.key ? S.box : null);
@@ -2255,7 +2347,7 @@ function renderDock(item) {
     const color = question ? "var(--question)" : "var(--change)";
     const fillColor = question ? TONE.question : TONE.change;
     const frame = currentFrame(item);
-    const canMark = frame && frame.kind === "shot" && frame.after;
+    const canMark = framesFor(item).some(frame => frame.kind === "shot" && frame.after);
     const marked = S.box && frame && S.box.key === frame.key;
     const note = el("textarea", { id: "note", rows: 2, maxlength: 8000, "aria-describedby": connection ? null : "feedback-delivery",
       placeholder: question ? "What do you want to know?" : "What should change?" });
@@ -2269,7 +2361,7 @@ function renderDock(item) {
       el("div", { class: "dock-row" },
         canMark && btn([svg("svg", { width: 15, height: 15, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", "stroke-width": 1.7, "aria-hidden": "true" },
           svg("rect", { x: 3, y: 3, width: 14, height: 14, rx: 2, "stroke-dasharray": "3 2.6" })),
-        S.marking ? "Drag on the After image" : marked ? "Clear the marked area" : "Mark an area"], () => {
+        S.marking ? "Drag on a screenshot" : marked ? "Clear the marked area" : "Mark an area"], () => {
           if (marked) S.box = null; else S.marking = !S.marking;
           S.mode = "pair";
           render();
@@ -2349,6 +2441,7 @@ if (!reviewsHome) {
   readReviewLocation();
   window.addEventListener("popstate", () => {
     const wasCodePage = Boolean(S.code);
+    const evidence = new URLSearchParams(location.search).get("evidence");
     readReviewLocation();
     render();
     const restoredURL = location.href;
@@ -2360,6 +2453,8 @@ if (!reviewsHome) {
         restoreCodeOrigin();
       } else if (S.view === "summary" && !S.code && !S.journey) {
         scrollReviewToTop();
+      } else if (!S.code && S.view !== "summary") {
+        revealEvidence(evidence);
       } else {
         revealSelectedStep();
       }
