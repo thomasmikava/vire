@@ -11,7 +11,12 @@ import (
 
 func testRepo(t *testing.T) repository {
 	t.Helper()
-	root := t.TempDir()
+	// Git reports physical worktree paths, including on macOS where the
+	// runner's temporary directory can be reached through a symlink.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	r := repository{root: root, checkout: root}
 	for _, args := range [][]string{{"init", "-b", "main"}, {"config", "user.name", "Vire Test"}, {"config", "user.email", "test@example.invalid"}, {"config", "commit.gpgsign", "false"}, {"config", "core.hooksPath", os.DevNull}} {
 		gitTest(t, r, args...)
