@@ -41,16 +41,22 @@ jobs:
         env:
           PACKAGE_OS: ${{ matrix.os }}
         run: python3 scripts/package-release.py --os "$PACKAGE_OS" --tag "$GITHUB_REF_NAME" --out dist
-      - name: Check macOS package
+      - name: Check macOS installers and CLI archives
         if: matrix.os == 'darwin'
         run: |
+          for name in Vire-macOS-Apple-Silicon Vire-macOS-Intel; do
+            pkgutil --expand-full "dist/$name.pkg" "$RUNNER_TEMP/$name.pkg"
+            binary=$(find "$RUNNER_TEMP/$name.pkg" -type f -path '*/usr/local/bin/vire')
+            mkdir "$RUNNER_TEMP/$name"
+            tar -xzf "dist/$name.tar.gz" -C "$RUNNER_TEMP/$name"
+            codesign --verify "$RUNNER_TEMP/$name/vire"
+            cmp "$binary" "$RUNNER_TEMP/$name/vire"
+            test -s "$RUNNER_TEMP/$name/THIRD-PARTY-NOTICES.txt"
+          done
           case "$(uname -m)" in
-            arm64) package=Vire-macOS-Apple-Silicon.pkg ;;
-            x86_64) package=Vire-macOS-Intel.pkg ;;
+            arm64) binary="$RUNNER_TEMP/Vire-macOS-Apple-Silicon/vire" ;;
+            x86_64) binary="$RUNNER_TEMP/Vire-macOS-Intel/vire" ;;
           esac
-          pkgutil --expand-full "dist/$package" "$RUNNER_TEMP/vire-package"
-          binary=$(find "$RUNNER_TEMP/vire-package" -type f -path '*/usr/local/bin/vire')
-          codesign --verify "$binary"
           test "$("$binary" --version)" = "Vire $GITHUB_REF_NAME"
       - name: Check Linux archive
         if: matrix.os == 'linux'
@@ -116,14 +122,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          for name in Vire-macOS-{Apple-Silicon,Intel}.pkg Vire-Linux-{x64,ARM64}.tar.gz Vire-Windows-{x64,ARM64}-Setup.exe; do
+          for name in Vire-macOS-{Apple-Silicon,Intel}.{pkg,tar.gz} Vire-Linux-{x64,ARM64}.tar.gz Vire-Windows-{x64,ARM64}-Setup.exe; do
             test -s "$name"
           done
           sha256sum Vire-* > SHA256SUMS
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           Download the package for your operating system and processor. [Installation instructions](https://thomasmikava.github.io/vire/#download) are on the Vire site.
 
-          On macOS, the packages are unsigned and the binaries are ad-hoc signed. The Windows installers are unsigned. The SHA256SUMS file lists the checksum for each download.
+          On macOS, the installer packages are unsigned and the binaries are ad-hoc signed. The macOS CLI archives are also available for [Homebrew distribution](https://github.com/thomasmikava/homebrew-vire). The Windows installers are unsigned. The SHA256SUMS file lists the checksum for each download.
 
           After installing, run \`vire --version\` to check the installation. Then run \`vire init\` in your project and ask your agent to review a branch with Vire.
 

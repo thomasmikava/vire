@@ -63,7 +63,7 @@ def package(version, system, cpu, name, dest):
         elif system == "windows":
             run("makensis", f"-DVERSION={version}", f"-DTARGET={cpu}", f"-DPAYLOAD={work}",
                 f"-DOUTPUT={dest / f'Vire-{name}-Setup.exe'}", "scripts/windows-installer.nsi")
-        else:
+        if system != "windows":
             with tarfile.open(dest / f"Vire-{name}.tar.gz", "w:gz") as archive:
                 archive.add(binary, arcname="vire")
                 archive.add(licenses, arcname=licenses.name)
