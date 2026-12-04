@@ -9,6 +9,7 @@
 - Prepare the review in the chat where the user asks for it. Use a separate agent for the independent check. After preparation, connect a separate session for questions and change requests from the page. Start that session on the first pending item and reuse it for later feedback. Allow background preparation when the user explicitly asks for it.
 - Build from one Go codebase with the review page embedded. Test macOS first and keep Windows and Linux builds possible. Target a review page load under two seconds and a typical capture under five minutes.
 - Publish macOS and Windows installers and Linux archives for x64 and ARM64 from version tags. Attach checksums to each GitHub Release and link GitHub Pages downloads to the latest release. Highlight the detected operating system and the download for its processor when the browser identifies it. Keep every download available. Downloaded builds need Git for reviews. Screenshots also need Docker and the capture image for the installed version.
+- Offer a one-command Homebrew install on Apple silicon and Intel Macs. The tap installs checksummed CLI archives from Vire’s GitHub Releases. Users need neither Go nor the macOS installer package.
 
 ## Repositories and saved reviews
 

@@ -6,7 +6,13 @@ Vire turns a Git branch into a local review with before-and-after screenshots, u
 
 ## Start a review
 
-1. [Download Vire](https://thomasmikava.github.io/vire/#download) for macOS, Windows, or Linux, and make sure Git is installed. Run `vire --version` in a new terminal to check the installation.
+On macOS, install the prebuilt CLI with Homebrew. [Vire’s Homebrew tap](https://github.com/thomasmikava/homebrew-vire)
+
+```sh
+brew install thomasmikava/vire/vire
+```
+
+1. [Install Vire](https://thomasmikava.github.io/vire/#download) and make sure Git is installed. Run `vire --version` in a new terminal to check the installation.
 2. In your project, create `.agents/` for Codex or `.claude/` for Claude Code if needed, then run `vire init`.
 3. Open an AI chat in your project and ask **“Review branch feature/checkout with Vire.”** Your agent shares a review where you can compare changes, ask questions, and request fixes.
 
@@ -27,3 +33,5 @@ The [Pages workflow](.github/workflows/pages.yml) publishes only `site/` when it
 ## Releases
 
 Push a version tag such as `v0.1.0` from `main`. The [release workflow](.github/workflows/release.yml) packages Apple silicon and Intel Macs, x64 and ARM64 Windows PCs, and x64 and ARM64 Linux. It publishes the packages and `SHA256SUMS` after the checks pass. The landing page uses GitHub’s latest-release links, which depend on the download filenames staying the same across releases.
+
+The Homebrew tap pins the macOS CLI archives from each release. Its workflow checks for new releases hourly. Run **Update Vire formula** in the [tap’s Actions tab](https://github.com/thomasmikava/homebrew-vire/actions) to update it immediately after publishing.
