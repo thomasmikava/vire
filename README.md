@@ -32,6 +32,16 @@ The [Pages workflow](.github/workflows/pages.yml) publishes only `site/` when it
 
 ## Releases
 
-Push a version tag such as `v0.1.0` from `main`. The [release workflow](.github/workflows/release.yml) packages Apple silicon and Intel Macs, x64 and ARM64 Windows PCs, and x64 and ARM64 Linux. It publishes the packages and `SHA256SUMS` after the checks pass. The landing page uses GitHub’s latest-release links, which depend on the download filenames staying the same across releases.
+Push a version tag such as `v0.1.5` from `main`. The [release workflow](.github/workflows/release.yml) packages Apple silicon and Intel Macs, x64 and ARM64 Windows PCs, and x64 and ARM64 Linux. It creates a draft with the packages and `SHA256SUMS` after the checks pass. The landing page uses GitHub’s latest-release links, which depend on the download filenames staying the same across releases.
+
+On the signing Mac, download the draft assets to a local directory. With both Developer ID identities and a `notarytool` profile in Keychain, sign the checked Mac archives with Python 3.11 or later.
+
+```sh
+python3 scripts/package-release.py --os darwin --tag "$tag" --mac-archives "$draft_dir" --out "$signed_dir" \
+  --developer-id-application "$application_identity" --developer-id-installer "$installer_identity" \
+  --notary-profile Vire
+```
+
+Replace the four Mac downloads in the draft with the signed files. Regenerate `SHA256SUMS` from the final downloads and replace the draft’s checksum file. Confirm that both installers pass Gatekeeper, update the release notes, and publish the draft as the latest release. Keep signing keys and notarization credentials in the signing Mac’s Keychain.
 
 The Homebrew tap pins the macOS CLI archives from each release. Its workflow checks for new releases hourly. Run **Update Vire formula** in the [tap’s Actions tab](https://github.com/thomasmikava/homebrew-vire/actions) to update it immediately after publishing.

@@ -105,7 +105,7 @@ jobs:
           if (Get-Process -Name vire -ErrorAction SilentlyContinue) { throw 'The review server is still running after uninstall.' }
           if ([Environment]::GetEnvironmentVariable('Path', 'User') -ne $original) { throw 'Uninstall altered the original PATH.' }
 
-  publish:
+  draft:
     needs: [package, windows-install]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -117,7 +117,7 @@ jobs:
           pattern: vire-*
           merge-multiple: true
           path: dist
-      - name: Verify and publish the downloads
+      - name: Verify downloads and create the release draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -129,7 +129,7 @@ jobs:
           cat > "$RUNNER_TEMP/release-notes.md" <<EOF
           Download the package for your operating system and processor. [Installation instructions](https://thomasmikava.github.io/vire/#download) are on the Vire site.
 
-          On macOS, the installer packages are unsigned and the binaries are ad-hoc signed. The macOS CLI archives are also available for [Homebrew distribution](https://github.com/thomasmikava/homebrew-vire). The Windows installers are unsigned. The SHA256SUMS file lists the checksum for each download.
+          The macOS downloads in this draft are awaiting Developer ID signing and Apple notarization. Replace them and their checksums before publishing.
 
           After installing, run \`vire --version\` to check the installation. Then run \`vire init\` in your project and ask your agent to review a branch with Vire.
 
@@ -140,4 +140,4 @@ jobs:
           \`\`\`
           EOF
           gh release create "$GITHUB_REF_NAME" Vire-* SHA256SUMS --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Vire $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md" --latest
+            --title "Vire $GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/release-notes.md" --draft
