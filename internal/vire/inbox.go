@@ -28,6 +28,7 @@ type questionClaim struct {
 }
 
 type inboxEvent struct {
+	WholeReview  bool          `json:"wholeReview,omitempty"`
 	Status       string        `json:"status"`
 	Branch       string        `json:"branch"`
 	Question     *Feedback     `json:"question,omitempty"`
@@ -204,7 +205,7 @@ func claimNextFeedback(s store, now time.Time) (inboxEvent, error) {
 		return event, err
 	}
 	event = inboxEvent{
-		Status: "question", Branch: s.branch, Question: &q, Claim: claim.Token,
+		Status: "question", Branch: s.branch, Question: &q, Claim: claim.Token, WholeReview: q.Card == reviewQuestion,
 		ClaimExpires: &claim.Expires, ReviewDir: s.dir,
 	}
 	if q.changeRequest() {

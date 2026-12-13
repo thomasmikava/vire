@@ -9,7 +9,7 @@ import (
 
 var effectKinds = []string{"api", "data", "message", "other"}
 
-// Report known changed screens that a reviewer cannot reach from a saved flow.
+// Report screens unreachable from either a comparison card or a saved flow.
 func unmappedVisualStates(r Review) []VisualState {
 	cards, shots := map[string]bool{}, map[string]bool{}
 	if len(r.Journeys) > 0 {
@@ -41,6 +41,14 @@ func unmappedVisualStates(r Review) []VisualState {
 	}
 	var missing []VisualState
 	for _, state := range r.VisualStates {
+		// A walkthrough links to its own evidence without requiring a diagram.
+		scenario, _ := screenshotReference(state.Shot)
+		if slices.ContainsFunc(r.Cards, func(c Card) bool {
+			return activeCaptureCard(c) && slices.Contains(state.Cards, c.ID) &&
+				(scenario == "" || slices.Contains(c.Scenarios, scenario) || slices.Contains(c.Evidence, "capture:"+scenario))
+		}) {
+			continue
+		}
 		if !shots[state.Shot] && !slices.ContainsFunc(state.Cards, func(id string) bool { return cards[id] }) {
 			missing = append(missing, state)
 		}
@@ -151,4 +159,131 @@ func validateJourney(j Journey, journeys map[string]bool, r *Review) error {
 
 func hasCard(r *Review, id string) bool {
 	return slices.ContainsFunc(r.Cards, func(c Card) bool { return c.ID == id })
+}
+
+// These are editing suggestions. They never waive or block coverage and capture checks.
+func briefingWarnings(r Review) []string {
+	var warnings []string
+	if len(strings.Fields(r.Summary)) > 40 {
+		warnings = append(warnings, "shorten the summary to the main change and any essential conditions")
+	}
+	paths := map[string]string{}
+	for _, j := range r.Journeys {
+		if len(j.Steps) == 1 {
+			warnings = append(warnings, j.ID+": consider a single comparison instead of a one-step diagram")
+		}
+		var signature []string
+		for _, s := range j.Steps {
+			signature = append(signature, strings.ToLower(strings.TrimSpace(s.Title)))
+			hasEffect := slices.ContainsFunc(j.Effects, func(e Effect) bool { return e.Step == s.ID })
+			if (s.New || len(s.Cards) > 0 || len(s.Shots) > 0) && strings.TrimSpace(s.Note) == "" && !hasEffect {
+				warnings = append(warnings, j.ID+"/"+s.ID+": explain what changed here in the step note")
+			}
+		}
+		key := strings.Join(signature, "\n")
+		if prior, exists := paths[key]; exists {
+			warnings = append(warnings, j.ID+": same steps as "+prior+"; combine if the outcome is the same")
+		}
+		paths[key] = j.ID
+	}
+	positions := make(map[int]bool)
+	active := 0
+	for _, c := range r.Cards {
+		if !activeCaptureCard(c) {
+			continue
+		}
+		active++
+		if c.Priority > 0 {
+			positions[c.Priority] = true
+		}
+		if needsDecision(c) && strings.TrimSpace(c.Prompt) == "" {
+			warnings = append(warnings, c.ID+": state the decision in prompt")
+		}
+		if needsExample(c) && !hasExample(c) {
+			warnings = append(warnings, c.ID+": keep the explanation and add a short concrete example")
+		}
+		if r.Headline != "" && strings.EqualFold(strings.TrimSpace(c.Title), strings.TrimSpace(r.Headline)) {
+			warnings = append(warnings, c.ID+": the title repeats the headline. Name the specific task or exception")
+		}
+		visible := c.Impact
+		switch c.Kind {
+		case "behavior":
+			visible = strings.Join([]string{c.Before, c.After, c.Impact}, " ")
+		case "data":
+			visible = strings.Join([]string{c.Existing, c.Stored, c.Impact}, " ")
+		case "finding":
+			visible = strings.Join([]string{c.Scenario, c.Failure, c.Prompt}, " ")
+		}
+		// Count the concise reading, including each effect's short line.
+		firstRead := c.Title + " " + visible
+		for _, claim := range c.Claims {
+			if claim.Effect != "" {
+				firstRead += " " + claim.Effect
+			}
+			if claim.Example {
+				firstRead += " " + claim.Text
+			}
+		}
+		for _, q := range r.Checks {
+			if q.Card == c.ID && q.Gap != "" {
+				firstRead += " " + q.Gap
+				break
+			}
+		}
+		if n := len(strings.Fields(firstRead)); n > 65 || len(strings.Fields(c.Title)) > 18 || len(strings.Fields(c.Impact)) > 32 || len(strings.Fields(visible)) > 45 {
+			warnings = append(warnings, fmt.Sprintf("%s: shorten the first read (%d words). Keep all material effects, the concrete example and uncertainty. Move background into explanation", c.ID, n))
+		}
+	}
+	// Identical controls are often intentional. Only question a match offered
+	// as the main result or the specific frame of a changed visual state.
+	main := mainCheck(r)
+	for _, e := range r.Evidence {
+		if e.Status != "verified" || e.Flaky || captureStale(&r, e.Scenario) {
+			continue
+		}
+		mainResult := main != "" && slices.ContainsFunc(r.Checks, func(q OutcomeCheck) bool {
+			return q.ID == main && q.Scenario == e.Scenario && q.Gap == ""
+		})
+		for i, shot := range e.Shots {
+			if shot.New || shot.Before == "" || shot.After == "" || shot.ChangedPixels != 0 {
+				continue
+			}
+			ref := fmt.Sprintf("%s#%d", e.Scenario, i+1)
+			if (mainResult && len(e.Shots) == 1) || slices.ContainsFunc(r.VisualStates, func(s VisualState) bool { return s.Shot == ref }) {
+				warnings = append(warnings, ref+": both screenshots look the same. Check that this shows the affected person's result. Explain an expected match or capture the changed state")
+			}
+		}
+		if e.Text == nil {
+			continue
+		}
+		if mainResult && e.Text.Before == e.Text.After {
+			warnings = append(warnings, e.Scenario+": main check returned identical output. Explain an expected match or test the changed condition")
+		}
+		var linked []*Card
+		for i := range r.Cards {
+			c := &r.Cards[i]
+			if activeCaptureCard(*c) && (slices.Contains(c.Evidence, e.ID) || slices.Contains(c.Scenarios, e.Scenario)) {
+				linked = append(linked, c)
+			}
+		}
+		if len(linked) < 2 && e.Kind != "command" {
+			continue
+		}
+		for _, c := range linked {
+			if !slices.ContainsFunc(c.Claims, func(claim Claim) bool {
+				return claim.Status == "verified" && len(claim.Evidence) == 1 && claim.Evidence[0] == e.ID
+			}) {
+				warnings = append(warnings, c.ID+": summarize only this item's test result in a verified claim linked to "+e.ID)
+			}
+		}
+	}
+	if active > 1 {
+		for i := 1; i <= active; i++ {
+			if !positions[i] {
+				warnings = append(warnings, "give all active cards consecutive priorities from 1 in reading order, placing decisions beside their context")
+				break
+			}
+		}
+	}
+	return warnings
 }

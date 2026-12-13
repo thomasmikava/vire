@@ -16,13 +16,21 @@ brew install thomasmikava/vire/vire
 2. In your project, create `.agents/` for Codex or `.claude/` for Claude Code if needed, then run `vire init`.
 3. Open an AI chat in your project and ask **“Review branch feature/checkout with Vire.”** Your agent shares a review where you can compare changes, ask questions, and request fixes.
 
+Start with the summary and follow the review in order. Open an item to see what changed, then scroll through its before-and-after comparisons. Risks and product choices appear next to the changes they concern. Click the circle beside an informational item or use **Mark as reviewed** to track your place. Click again to undo. Ask about the whole review or a single item. On a later round, Summary highlights what changed since your review.
+
+**Concise** shows the main change, secondary effects, examples and risks. Choose **Explain this item** for more context on one change, or **Detailed** for the whole review. Both views use the same saved evidence and keep your progress.
+
 In **Changed files**, select a line to read its discussion, draft a comment, or ask AI. Use **Comments** to jump to a thread. **Review N drafts** opens the preview where you can link the PR, check the posting account, and send selected comments together. Draft locally before the PR exists or while the agent is disconnected.
 
 For screenshots, start Docker and use the command in the [release notes](https://github.com/thomasmikava/vire/releases/latest) to build the capture image for your Vire version. From a source checkout, run `docker build -t vire-capture:dev .`.
 
 To build the CLI from source, install Go and run `go install ./cmd/vire` from a Vire checkout. Make sure Go’s bin directory is on your `PATH`.
 
-[Setup guide](internal/vire/skills/vire-setup/SKILL.md) · [Fixture walkthrough](fixtures/PROOF.md)
+[Setup guide](internal/vire/skills/vire-setup/SKILL.md) · [Review quality checks](docs/review-quality.md) · [Reuse a capture setup and diagnose retries](docs/capture.md) · [Fixture walkthrough](fixtures/PROOF.md)
+
+## Development
+
+Run `go test ./...` to check the Go code. The contributor instructions for Codex and Claude Code share one source in [`.ai/AGENTS.md`](.ai/AGENTS.md). After editing it, regenerate both checked-in guides with `content-factory --agents --claude` or `npx --yes content-factory@1.2.0 --agents --claude`.
 
 ## Landing page
 
@@ -32,16 +40,4 @@ The [Pages workflow](.github/workflows/pages.yml) publishes only `site/` when it
 
 ## Releases
 
-Push a version tag such as `v0.1.5` from `main`. The [release workflow](.github/workflows/release.yml) packages Apple silicon and Intel Macs, x64 and ARM64 Windows PCs, and x64 and ARM64 Linux. It creates a draft with the packages and `SHA256SUMS` after the checks pass. The landing page uses GitHub’s latest-release links, which depend on the download filenames staying the same across releases.
-
-On the signing Mac, download the draft assets to a local directory. With both Developer ID identities and a `notarytool` profile in Keychain, sign the checked Mac archives with Python 3.11 or later.
-
-```sh
-python3 scripts/package-release.py --os darwin --tag "$tag" --mac-archives "$draft_dir" --out "$signed_dir" \
-  --developer-id-application "$application_identity" --developer-id-installer "$installer_identity" \
-  --notary-profile Vire
-```
-
-Replace the four Mac downloads in the draft with the signed files. Regenerate `SHA256SUMS` from the final downloads and replace the draft’s checksum file. Confirm that both installers pass Gatekeeper, update the release notes, and publish the draft as the latest release. Keep signing keys and notarization credentials in the signing Mac’s Keychain.
-
-The Homebrew tap pins the macOS CLI archives from each release. Its workflow checks for new releases hourly. Run **Update Vire formula** in the [tap’s Actions tab](https://github.com/thomasmikava/homebrew-vire/actions) to update it immediately after publishing.
+Version tags trigger the [release workflow](.github/workflows/release.yml) to build the downloads and open a draft. The [release runbook](docs/releasing.md) covers Mac signing and notarization, publishing the verified assets, and checking the landing page and Homebrew tap.

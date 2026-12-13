@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"sort"
@@ -34,9 +35,17 @@ type capturePlan struct {
 	ConfigHash string            `json:"configHash"`
 	Image      string            `json:"image"`
 	Setup      captureSetup      `json:"setup,omitempty"`
+	Profile    string            `json:"profile,omitempty"`
+	Guard      *profileInputs    `json:"guard,omitempty"`
+}
+
+type captureOptions struct {
+	sub, profile       string
+	wait, setup, rerun bool
 }
 
 type captureJob struct {
+	CacheHit  bool        `json:"cacheHit,omitempty"`
 	Config    Config      `json:"config"`
 	Local     LocalConfig `json:"local"`
 	Scenarios []Scenario  `json:"scenarios"`
@@ -59,8 +68,12 @@ type result struct {
 }
 
 type message struct {
-	Results []result      `json:"results,omitempty"`
-	Relay   *relayRequest `json:"relay,omitempty"`
+	Diagnostic []byte        `json:"diagnostic,omitempty"`
+	BuildChunk []byte        `json:"buildChunk,omitempty"`
+	BuildSHA   string        `json:"buildSHA,omitempty"`
+	Report     *sideReport   `json:"report,omitempty"`
+	Results    []result      `json:"results,omitempty"`
+	Relay      *relayRequest `json:"relay,omitempty"`
 }
 
 type relayRequest struct {
@@ -77,9 +90,9 @@ type relayResponse struct {
 	Header http.Header `json:"header,omitempty"`
 }
 
-func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, project Config, l LocalConfig, projectHash, sub string, wait, fromStdin bool, in io.Reader, out io.Writer) error {
+func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, project Config, l LocalConfig, projectHash string, opts captureOptions, in io.Reader, out io.Writer) error {
 	var setup captureSetup
-	if fromStdin {
+	if opts.setup {
 		if err := decode(in, &setup); err != nil {
 			return fmt.Errorf("read capture setup: %w", err)
 		}
@@ -87,7 +100,7 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 			return errors.New("capture setup must be a JSON object")
 		}
 	}
-	plan, c, scenarios, err := publishCapturePlan(ctx, s, r, project, l, projectHash, setup)
+	plan, c, scenarios, err := publishCapturePlan(ctx, s, r, project, l, projectHash, setup, opts.profile)
 	if err != nil {
 		return err
 	}
@@ -96,7 +109,7 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 		return err
 	}
 	plan.Approved = hub.capturePermission(s, plan, false).Approved
-	switch sub {
+	switch opts.sub {
 	case "plan":
 		return encode(out, plan)
 	case "approve":
@@ -129,11 +142,11 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 	if err := s.recoverCaptureWorktrees(ctx, false); err != nil {
 		return err
 	}
-	if len(pendingCaptureScenarios(r, scenarios, c, plan, hub.captureReadiness(s, r, project, projectHash).Missing)) == 0 {
+	if !opts.rerun && len(pendingCaptureScenarios(r, scenarios, c, plan, hub.captureReadiness(s, r, project, projectHash).Missing)) == 0 {
 		_, err = fmt.Fprintln(out, "Capture is up to date.")
 		return err
 	}
-	if !plan.Approved && !wait {
+	if !plan.Approved && !opts.wait {
 		flag := ""
 		if r.Working {
 			flag = " --working"
@@ -164,6 +177,9 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 			return nil, err
 		}
 		r = locked
+		if opts.rerun {
+			return scenarios, nil
+		}
 		return pendingCaptureScenarios(r, scenarios, c, plan, hub.captureReadiness(s, r, project, projectHash).Missing), nil
 	}
 	current, err := currentScenarios()
@@ -174,7 +190,7 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 		_, err = fmt.Fprintln(out, "Capture is up to date.")
 		return err
 	}
-	if !hub.capturePermission(s, plan, false).Approved && wait {
+	if !hub.capturePermission(s, plan, false).Approved && opts.wait {
 		run.Phase = captureWaiting
 		if err := s.saveCaptureRun(run); err != nil {
 			return err
@@ -196,6 +212,18 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 		return errors.New("permission to run changed. Review the current capture setup")
 	}
 	run.Phase = captureRunning
+	run.StartedAt = time.Now()
+	for _, side := range []string{"before", "after"} {
+		if err := os.Remove(diagnosticPath(s, side)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	run.Reasons = retryReasons(r, current, plan, hub.captureReadiness(s, r, project, projectHash).Missing)
+	if opts.rerun {
+		for id := range run.Reasons {
+			run.Reasons[id] = "requested rerun"
+		}
+	}
 	if err := s.saveCaptureRun(run); err != nil {
 		return err
 	}
@@ -215,32 +243,24 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 		}
 	}
 	captureConfigID := digest([]byte(plan.ConfigHash + "\x00" + plan.Image))
-	results := make(chan sideResult, 2)
 	captureCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	captureStore := s
 	if r.Working {
 		captureStore.repo = s.snapshotRepository()
 	}
-	for _, side := range []struct{ name, commit string }{{"before", r.Commits.MergeBase}, {"after", r.Commits.Head}} {
-		go func() {
-			scenarios := current
-			if side.name == "before" {
-				scenarios = slices.DeleteFunc(slices.Clone(current), func(s Scenario) bool { return s.AfterOnly })
-			}
-			values, err := captureSide(captureCtx, captureStore, side.commit, plan.Image, seed, captureJob{Config: c, Local: l, Scenarios: scenarios, Commit: side.commit})
-			results <- sideResult{side.name, values, err}
-		}()
-	}
-	var before, after sideResult
-	for range 2 {
-		res := <-results
-		if res.name == "before" {
-			before = res
-		} else {
-			after = res
+	before, after := capturePair(captureCtx, isolatedCapture(c, l), func(side string) sideResult {
+		scenarios, commit := current, r.Commits.Head
+		if side == "before" {
+			commit = r.Commits.MergeBase
+			scenarios = slices.DeleteFunc(slices.Clone(current), func(s Scenario) bool { return s.AfterOnly || s.BeforeUnavailable != "" })
 		}
-	}
+		start := time.Now()
+		report := sideReport{Side: side}
+		values, err := captureSide(captureCtx, captureStore, commit, plan.Image, seed, captureJob{Config: c, Local: l, Scenarios: scenarios, Commit: commit}, &report)
+		return finishSide(report, start, values, err)
+	})
+	run.Sides = []sideReport{before.report, after.report}
 	var evidence []Evidence
 	for _, scenario := range current {
 		e, err := pairEvidence(s, r, scenario, before, after, c)
@@ -256,6 +276,7 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 		if err := checkCapturePlan(s, *saved, plan); err != nil {
 			return err
 		}
+		invalidateChangedResults(saved, evidence)
 		for _, e := range evidence {
 			saved.Evidence = slices.DeleteFunc(saved.Evidence, func(old Evidence) bool { return old.ID == e.ID })
 			saved.Evidence = append(saved.Evidence, e)
@@ -281,12 +302,30 @@ func (hub reviewHub) captureCommand(ctx context.Context, s store, r Review, proj
 		run.Phase = captureComplete
 		run.CompletedAt = time.Now().UTC()
 	}
+	run.DurationMS = time.Since(run.StartedAt).Milliseconds()
 	if err := s.saveCaptureRun(run); err != nil {
 		return err
 	}
-	return encode(out, map[string]any{"captured": evidence, "review": s.dir})
+	if err := s.keepCaptureRun(run); err != nil {
+		return err
+	}
+	return encode(out, map[string]any{"captured": evidence, "review": s.dir, "run": run})
 }
 
+// A forced rerun can change a previously verified observation under
+// the same scenario ID. Retire its interpretation before replacing it.
+func invalidateChangedResults(r *Review, incoming []Evidence) {
+	for _, e := range incoming {
+		index := slices.IndexFunc(r.Evidence, func(old Evidence) bool { return old.ID == e.ID })
+		if index >= 0 && !reflect.DeepEqual(r.Evidence[index], e) {
+			r.CaptureDirty = addUnique(r.CaptureDirty, e.Scenario)
+		}
+	}
+	invalidateStaleCaptures(r)
+}
+
+// Attach the artifacts for inspection. A successful replay alone cannot
+// establish that the scenario reached the condition the author claims.
 func applyCaptured(r *Review, card *Card) {
 	if card.Change == "removed" || card.Change == "pending" || len(card.Scenarios) == 0 {
 		return
@@ -300,15 +339,12 @@ func applyCaptured(r *Review, card *Card) {
 		ids = append(ids, id)
 	}
 	card.Evidence = addUnique(card.Evidence, ids...)
-	if card.Kind == "behavior" || card.Kind == "state" {
-		card.Status = "verified"
-	}
 }
 
 func scenarioSet(r Review, c Config) ([]Scenario, error) {
 	byID := map[string]Scenario{}
 	for _, s := range c.Sweep {
-		if s.AfterOnly {
+		if s.AfterOnly || s.BeforeUnavailable != "" {
 			return nil, fmt.Errorf("visual sweep scenario %s needs a before and after", s.ID)
 		}
 	}
@@ -353,18 +389,31 @@ func planID(configHash, image string, scenarios []Scenario) (string, error) {
 	return digest(append([]byte(configHash+"\x00"+image+"\x00"), data...)), nil
 }
 
-func publishCapturePlan(ctx context.Context, s store, r Review, project Config, l LocalConfig, projectHash string, setup captureSetup) (capturePlan, Config, []Scenario, error) {
+func publishCapturePlan(ctx context.Context, s store, r Review, project Config, l LocalConfig, projectHash string, setup captureSetup, profile string) (capturePlan, Config, []Scenario, error) {
 	lock, err := s.lock("capture-plan")
 	if err != nil {
 		return capturePlan{}, Config{}, nil, err
 	}
 	defer lock.Close()
-	if setup == nil {
+	var guard *profileInputs
+	if profile != "" {
+		p, err := loadProfile(s.repo, profile)
+		if err != nil {
+			return capturePlan{}, Config{}, nil, err
+		}
+		setup = p.Setup
+		guard = &p.profileInputs
+	} else if setup == nil {
 		saved, err := readPlan(s)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return capturePlan{}, Config{}, nil, err
 		}
-		setup = saved.Setup
+		setup, profile, guard = saved.Setup, saved.Profile, saved.Guard
+	}
+	if guard != nil {
+		if err := guard.check(s, r); err != nil {
+			return capturePlan{}, Config{}, nil, err
+		}
 	}
 	c, configHash, err := applyCaptureSetup(project, projectHash, setup)
 	if err != nil {
@@ -378,8 +427,10 @@ func publishCapturePlan(ctx context.Context, s store, r Review, project Config, 
 	if err != nil {
 		return capturePlan{}, Config{}, nil, err
 	}
-	plan.Setup = setup
-	if len(setup) > 0 {
+	plan.Setup, plan.Profile, plan.Guard = setup, profile, guard
+	if profile != "" {
+		plan.Details["Setup"] = "Repository profile " + profile
+	} else if len(setup) > 0 {
 		plan.Details["Setup"] = "Proposed for this review."
 	}
 	err = writeJSON(filepath.Join(s.dir, "capture-plan.json"), plan)
@@ -414,7 +465,22 @@ func checkCapturePlan(s store, r Review, expected capturePlan) error {
 
 func buildPlan(ctx context.Context, c Config, l LocalConfig, configHash string, scenarios []Scenario) (capturePlan, error) {
 	p := capturePlan{ConfigHash: configHash, Details: map[string]string{}}
+	if err := checkCacheConfig(c, l); err != nil {
+		return p, err
+	}
+	if c.CacheBuild {
+		p.Details["Build cache"] = "Keep checkout build files privately for this review. Reuse only with matching source, runner and settings. Test data is always fresh."
+	}
 	for _, scenario := range scenarios {
+		if scenario.BeforeUnavailable != "" {
+			if !isolatedCapture(c, l) {
+				return p, fmt.Errorf("scenario %q: a partial screen capture requires isolated test data", scenario.ID)
+			}
+			p.Details["Updated version only · "+scenario.ID] = scenario.BeforeUnavailable
+		}
+		if slices.ContainsFunc(scenario.Steps, func(step Step) bool { return step.Action == "fixture" }) && !isolatedCapture(c, l) {
+			return p, fmt.Errorf("scenario %q: fixture steps require isolated data and no host environment, account overrides or outside services", scenario.ID)
+		}
 		if (scenario.Kind == "web" || scenario.Kind == "http") && !hasCommand(c.Start) {
 			return p, fmt.Errorf("scenario %q needs a startup command. Inspect the project and publish it with vire capture plan --setup", scenario.ID)
 		}
@@ -466,6 +532,9 @@ func buildPlan(ctx context.Context, c Config, l LocalConfig, configHash string, 
 	}
 	for name, role := range c.Roles {
 		for _, step := range role.Login {
+			if step.Action == "fixture" || len(step.Args) > 0 {
+				return p, fmt.Errorf("role %q: a fixture step belongs in a web scenario, outside login", name)
+			}
 			if err := validateNavigationStatuses(step.ExpectedStatuses, step.Action == "goto"); err != nil {
 				return p, fmt.Errorf("role %q login: %w", name, err)
 			}
@@ -515,7 +584,10 @@ func buildPlan(ctx context.Context, c Config, l LocalConfig, configHash string, 
 	if len(c.WebFonts) > 0 {
 		p.Details["Required web fonts"] = strings.Join(c.WebFonts, ", ")
 	}
-	p.Details["Runner"] = image + " · " + p.Image
+	p.Details["Runner"] = p.Image
+	if image != p.Image {
+		p.Details["Runner"] = image + " · " + p.Image
+	}
 	p.Details["Checkout"] = "A disposable Git worktree for each captured revision. App commands run with project files and test data inside the sandbox."
 	if hasCommand(c.Checkout) {
 		p.Details["Checkout"] = "The project checkout command provisions each exact revision from its Git archive inside the sandbox."
@@ -539,7 +611,12 @@ func buildPlan(ctx context.Context, c Config, l LocalConfig, configHash string, 
 			writes = append(writes, scenario.Title)
 		}
 		if scenario.Kind == "command" {
-			commands = append(commands, strings.Join(scenario.Command.Args, " "))
+			commands = append(commands, commandDescription(scenario.Command))
+		}
+		for i, step := range scenario.Steps {
+			if step.Action == "fixture" {
+				commands = append(commands, fmt.Sprintf("%s step %d (fixture) %q", scenario.Title, i+1, step.Args))
+			}
 		}
 	}
 	if len(c.Prepare) > 0 {
@@ -645,12 +722,33 @@ func (h reviewHub) approvePlan(s store, id string, remember bool) error {
 }
 
 type sideResult struct {
-	name    string
+	report  sideReport
 	results []result
 	err     error
 }
 
-func captureSide(ctx context.Context, s store, commit, imageID, seed string, job captureJob) ([]result, error) {
+func capturePair(ctx context.Context, isolated bool, run func(string) sideResult) (sideResult, sideResult) {
+	base := make(chan sideResult, 1)
+	go func() { base <- run("before") }()
+	after := run("after")
+	before := <-base
+
+	// Concurrent builds can exhaust Docker's memory. Retry a killed checkout
+	// once on its own, within the original deadline. Never retry a test here.
+	for _, side := range []*sideResult{&before, &after} {
+		r := side.report
+		if !isolated || ctx.Err() != nil || side.err == nil || r.CheckoutExit == nil ||
+			*r.CheckoutExit != 137 || len(r.Attempts) != 0 {
+			continue
+		}
+		*side = run(r.Side)
+		side.report.FirstCheckout = &checkoutFailure{ExitCode: *r.CheckoutExit, Milliseconds: r.CheckoutMS}
+		side.report.Milliseconds += r.Milliseconds
+	}
+	return before, after
+}
+
+func captureSide(ctx context.Context, s store, commit, imageID, seed string, job captureJob, report *sideReport) ([]result, error) {
 	if len(job.Scenarios) == 0 {
 		return nil, nil
 	}
@@ -666,12 +764,27 @@ func captureSide(ctx context.Context, s store, commit, imageID, seed string, job
 	if strings.Contains(checkout, ",") || strings.Contains(seed, ",") {
 		return nil, errors.New("capture workspace paths cannot contain commas")
 	}
+	var cache *buildCache
 	if hasCommand(job.Config.Checkout) {
 		archive := checkout + ".tar"
 		if err := archiveRevision(ctx, s.repo, commit, archive); err != nil {
 			return nil, err
 		}
 		defer os.Remove(archive)
+		if job.Config.CacheBuild {
+			var err error
+			cache, err = newBuildCache(s.dir, report.Side, archive, commit, imageID, job.Config)
+			if err != nil {
+				return nil, err
+			}
+			defer cache.close()
+			report.Build = "miss"
+			if cache.hit() {
+				job.CacheHit = true
+				report.Build = "hit"
+				args = append(args, "--mount", "type=bind,src="+cache.path+",dst="+buildInput+",readonly")
+			}
+		}
 		args = append(args, "--mount", "type=bind,src="+archive+",dst=/revision.tar,readonly")
 	} else {
 		if err := s.createCaptureWorktree(ctx, checkout, commit); err != nil {
@@ -722,14 +835,30 @@ func captureSide(ctx context.Context, s store, commit, imageID, seed string, job
 		cmd.Wait()
 		return nil, err
 	}
-	var message message
+	var reply message
 	for {
-		message.Results = nil
-		message.Relay = nil
-		if err = dec.Decode(&message); err != nil || message.Relay == nil {
+		reply = message{}
+		if err = dec.Decode(&reply); err != nil {
 			break
 		}
-		if err = enc.Encode(forwardService(ctx, job.Local.Services, *message.Relay)); err != nil {
+		if len(reply.BuildChunk) > 0 || reply.BuildSHA != "" {
+			if cache == nil || job.CacheHit || report.Build == "stored" {
+				err = errors.New("unexpected checkout artifact")
+				break
+			}
+			if report.Build != "skipped" {
+				if err := cache.store(reply.BuildChunk, reply.BuildSHA); err != nil {
+					report.Build = "skipped"
+				} else if reply.BuildSHA != "" {
+					report.Build = "stored"
+				}
+			}
+			continue
+		}
+		if reply.Relay == nil {
+			break
+		}
+		if err = enc.Encode(forwardService(ctx, job.Local.Services, *reply.Relay)); err != nil {
 			break
 		}
 	}
@@ -739,9 +868,33 @@ func captureSide(ctx context.Context, s store, commit, imageID, seed string, job
 	}
 	waitErr := cmd.Wait()
 	if err != nil || waitErr != nil {
+		if job.CacheHit {
+			_ = os.Remove(cache.path + ".digest")
+		}
 		return nil, fmt.Errorf("capture runner failed: %v %v %s", err, waitErr, redactText(diagnostics.String(), job.Config))
 	}
-	return message.Results, nil
+	if reply.Report != nil {
+		report.CheckoutMS = reply.Report.CheckoutMS
+		if reply.Report.Problem != "" {
+			if job.CacheHit {
+				_ = os.Remove(cache.path + ".digest")
+			}
+			report.CheckoutExit = reply.Report.CheckoutExit
+			report.Problem = reply.Report.Problem
+			if report.CheckoutExit != nil {
+				return nil, fmt.Errorf("%s (exit %d)", report.Problem, *report.CheckoutExit)
+			}
+			return nil, errors.New(report.Problem)
+		}
+		if len(reply.Diagnostic) > 0 && len(reply.Diagnostic) <= 8<<20 && isolatedCapture(job.Config, job.Local) {
+			path := diagnosticPath(s, report.Side)
+			if writeAtomic(path, reply.Diagnostic) == nil {
+				report.Diagnostic = path
+			}
+		}
+		report.Attempts = reply.Report.Attempts
+	}
+	return reply.Results, nil
 }
 
 func archiveRevision(ctx context.Context, r repository, commit, path string) error {
@@ -819,7 +972,7 @@ func pairEvidence(s store, r Review, scenario Scenario, before, after sideResult
 		Status: "unverified", Base: r.Commits.MergeBase, Head: r.Commits.Head,
 		Sweep: slices.ContainsFunc(c.Sweep, func(s Scenario) bool { return s.ID == scenario.ID })}
 	var b result
-	if !scenario.AfterOnly {
+	if !scenario.AfterOnly && scenario.BeforeUnavailable == "" {
 		b = findResult(before, scenario.ID)
 	}
 	a := findResult(after, scenario.ID)

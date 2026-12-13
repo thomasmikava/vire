@@ -126,7 +126,8 @@ func TestSharedReviewServerRoutesAndIsolatesReviews(t *testing.T) {
 	groups := list()
 	if len(groups) != 2 || groups[0].Name != "first" || groups[1].Name != "second" ||
 		len(groups[0].Reviews) != 2 || len(groups[1].Reviews) != 1 ||
-		groups[0].Reviews[0].Path != prefix+reviewPath(ids[0]) || groups[1].Reviews[0].Path != prefix+reviewPath(ids[2]) {
+		groups[0].Reviews[0].Path != prefix+reviewPath(ids[0]) || groups[1].Reviews[0].Path != prefix+reviewPath(ids[2]) ||
+		groups[0].Reviews[0].Round != 1 || groups[0].Reviews[0].RoundStatus != "not-started" {
 		t.Fatalf("incorrect catalog: %+v", groups)
 	}
 	request("GET", "/", "", 200)
@@ -139,7 +140,7 @@ func TestSharedReviewServerRoutesAndIsolatesReviews(t *testing.T) {
 	request("GET", "/"+reviewFontAsset, "", 200)
 	request("GET", "/reviews", "", 404)
 	cleanPath := "/" + reviewPath(ids[0])
-	for _, asset := range []string{"", "app.js", "style.css", "code-review.js", flowStyleAsset, flowScriptAsset, reviewDOMAsset, reviewFontAsset, reviewSyntaxAsset} {
+	for _, asset := range []string{"", "app.js", "briefing.js", "style.css", "code-review.js", flowStyleAsset, flowScriptAsset, reviewDOMAsset, reviewFontAsset, reviewSyntaxAsset} {
 		request("GET", cleanPath+asset, "", 200)
 	}
 	for _, resource := range []string{"api", "agent", "plan", "changes", "images/" + strings.Repeat("a", 64) + ".png"} {
@@ -150,8 +151,21 @@ func TestSharedReviewServerRoutesAndIsolatesReviews(t *testing.T) {
 	request("POST", "/stop", origin, 404)
 	request("GET", prefix, "", 200)
 	request("GET", prefix+reviewPath(ids[0])+"app.js", "", 200)
+	request("GET", prefix+reviewPath(ids[0])+"api", "", 200)
+	if row := list()[0].Reviews[0]; row.RoundStatus != "not-started" {
+		t.Fatalf("opening a review started its round: %+v", row)
+	}
+	postQuestion(t, reviews[0], "What happens to existing records?")
+	if row := list()[0].Reviews[0]; row.RoundStatus != "in-progress" {
+		t.Fatalf("catalog did not report progress after feedback: %+v", row)
+	}
 	request("POST", prefix+reviewPath(ids[0])+"round", "http://example.test", 403)
 	request("POST", prefix+reviewPath(ids[0])+"round", origin, 204)
+	finished := list()
+	if finished[0].Worktrees[0].Reviews[0].RoundStatus != "finished" ||
+		finished[0].Reviews[1].RoundStatus != "not-started" || finished[1].Reviews[0].RoundStatus != "not-started" {
+		t.Fatalf("catalog reported the wrong completed round: %+v", finished)
+	}
 	for i, id := range ids {
 		w := request("GET", prefix+reviewPath(id)+"api", "", 200)
 		var r Review
@@ -161,6 +175,13 @@ func TestSharedReviewServerRoutesAndIsolatesReviews(t *testing.T) {
 		if r.Branch != reviews[i].branch || (r.ReviewedRound == 1) != (i == 0) {
 			t.Fatalf("request changed the wrong review for %q", id)
 		}
+	}
+	if _, err := reviews[0].update(func(r *Review) error { r.Round++; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	next := list()[0].Reviews[0]
+	if next.Round != 2 || next.RoundStatus != "not-started" {
+		t.Fatalf("catalog started the new round based on prior feedback: %+v", next)
 	}
 	request("POST", prefix+"stop", "", 403)
 	request("POST", prefix+reviewPath(ids[0])+"stop", origin, 404)

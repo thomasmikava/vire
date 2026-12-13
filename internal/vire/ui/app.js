@@ -13,9 +13,8 @@ const reviewsHome = !staticReview && reviewPagePath === "/";
 const reviewsRoot = staticReview ? null : reviewRootURL();
 const reviewBase = reviewsRoot && new URL(reviewPagePath.slice(1), reviewsRoot);
 const cleanReviewLinks = location.pathname === reviewPagePath;
-const KINDS = ["finding", "behavior", "decision", "data", "state", "architecture", "not-verified"];
 const KIND_LABEL = { finding: "Finding", behavior: "Behavior", decision: "Decision", data: "Data", state: "State", architecture: "Architecture", "not-verified": "Not verified" };
-const ITEM_KIND_TITLE = { decision: "Product decision", data: "Data change", state: "Test coverage" };
+const ITEM_KIND_TITLE = { decision: "Product choice", data: "Data change", state: "Test coverage" };
 const STATE_CHECK = {
   empty: "What users see when there’s nothing to show.",
   loading: "What happens while content loads.",
@@ -38,7 +37,7 @@ const FINDING_DECISIONS = new Set(["request-fix", "accept-risk"]);
 const EFFECT_WORD = { api: "API", data: "Data", message: "Message", other: "Effect" };
 
 const S = {
-  view: "summary", changes: false, frame: new Map(), fullText: new Set(), flowZoom: new Map(), mode: "pair", swipe: 50, showEarlier: false, details: false, railOpen: false,
+  view: "summary", evidence: null, comparisons: new Map(), flowZoom: new Map(), showEarlier: false, details: false, railOpen: false,
   code: null, codeFile: null,
   compose: null, draft: "", marking: false, box: null, step: null, journey: null, full: false, sending: false, reopen: new Set()
 };
@@ -207,14 +206,23 @@ async function readLiveReview() {
 
 const cards = () => arr(review.cards);
 const cardById = id => cards().find(card => card.id === id);
-const rank = card => { const i = KINDS.indexOf(card.kind); return i < 0 ? KINDS.length : i; };
-const sortCards = list => list.slice().sort((a, b) => rank(a) - rank(b));
-const isTodo = card => card.change !== "removed" && card.round > review.reviewedRound;
-const todoCards = () => orderedReviewCards(cards().filter(isTodo));
-const earlierCards = () => sortCards(cards().filter(card => !isTodo(card)));
+// The agent chooses one reading order for all item kinds. An update can
+// narrow the list, but the relative order stays the same on every surface.
+const orderedReviewCards = list => list.slice().sort((a, b) =>
+  (a.priority > 0 ? a.priority : Infinity) - (b.priority > 0 ? b.priority : Infinity));
+const isUpdateRound = () => !staticReview && review.reviewedRound > 0 && review.reviewedRound < review.round;
+function inReadingList(card) {
+  if (card.change === "removed") return false;
+  if (!isUpdateRound() || card.round > review.reviewedRound) return true;
+  const call = reviewDecision(card);
+  return (needsDecision(card) && !call) || call?.kind === "change" || call?.kind === "request-fix";
+}
+const readingList = () => orderedReviewCards(cards().filter(c => inReadingList(c) && activeItem(c)));
+const reviewedItem = card => needsDecision(card) ? Boolean(reviewDecision(card)) : markedReviewed(card);
 const decidable = card => card && !staticReview && card.change !== "pending" && card.change !== "removed";
 function evidenceFor(card) {
-  const references = arr(card.scenarios);
+  const primary = new Set(arr(review.checks).filter(q => q.card === card.id && !q.gap).map(q => q.scenario));
+  const references = [...arr(card.scenarios)].sort((a,b) => Number(primary.has(b)) - Number(primary.has(a)));
   const rankOf = e => { const i = references.indexOf(e.scenario); return i < 0 ? references.length : i; };
   return arr(review.evidence).filter(e => arr(card.evidence).includes(e.id) || references.includes(e.scenario))
     .sort((a, b) => rankOf(a) - rankOf(b));
@@ -231,25 +239,55 @@ function screenshotFrame(e, shot, n) {
   const scenario = arr(review.scenarios).find(s => s.id === e.scenario);
   const ref = e.scenario + "#" + n;
   const steps = arr(review.journeys).flatMap(journey => arr(journey.steps)).filter(step => arr(step.shots).includes(ref));
-  const isNew = shot.new || scenario?.afterOnly || Boolean(steps.length && steps.every(step => step.new));
-  const before = !isNew && shot.before;
+  const partial = scenario?.beforeUnavailable;
+  const isNew = !partial && (shot.new || scenario?.afterOnly || Boolean(steps.length && steps.every(step => step.new)));
+  const before = !isNew && !partial && shot.before;
   const cropped = !shot.beforeRoute && !shot.afterRoute && Boolean(arr(scenario?.steps).filter(step => step.action === "shot")[n - 1]?.target);
   const start = scenario?.route?.split(/[?#]/)[0];
   const route = shot.afterRoute || shot.beforeRoute;
   const paths = before && shot.beforeRoute && shot.afterRoute && shot.beforeRoute !== shot.afterRoute ? shot.beforeRoute + " → " + shot.afterRoute : route;
-  const context = [cropped && "Cropped capture", paths ? "Page " + paths : start && "Started at " + start, scenario?.role].filter(Boolean).join(" · ");
-  return { ...shot, new: isNew, before, highlight: before && shot.after && shot.highlight, context, cropped,
+  const context = [partial, cropped && "Cropped capture", paths ? "Page " + paths : start && "Started at " + start, scenario?.role].filter(Boolean).join(" · ");
+  return { ...shot, new: isNew, partial, before, highlight: before && shot.after && shot.highlight, context, cropped,
     kind: "shot", key: e.id + "#" + n, e, n, title: shot.title || e.title };
 }
 function framesFor(item) {
   const frames = [];
-  for (const e of item.sweep ? [item.sweep] : evidenceFor(item)) {
-    if (e.text) frames.push({ kind: "text", key: e.id, e, title: e.title, label: e.text.label, before: e.text.before, after: e.text.after });
-    arr(e.shots).forEach((shot, i) => frames.push(screenshotFrame(e, shot, i + 1)));
+  const evidence = item.sweep ? [item.sweep] : evidenceFor(item);
+  // Keep a missing scenario in its place even when other captures succeeded.
+  if (!item.sweep) {
+    arr(item.scenarios).forEach((id, index) => {
+      if (evidence.some(e => e.scenario === id)) return;
+      const scenario = arr(review.scenarios).find(s => s.id === id);
+      evidence.splice(index, 0, { id: "missing:" + id, scenario: id, title: scenario?.title || id });
+    });
+  }
+  for (const e of evidence) {
+    if (e.text) {
+      // Only a claim tied to this capture alone can summarize this item's result.
+      const results = e.status === "verified" && !e.flaky ? arr(item.claims).filter(c =>
+        c.status === "verified" && c.evidence?.length === 1 && c.evidence[0] === e.id) : [];
+      const result = results.find(c => c.example && c.answers) || results.find(c => c.answers) || results.find(c => c.example) || results[0];
+      const shared = cards().some(c => c.id !== item.id && activeItem(c) &&
+        (arr(c.evidence).includes(e.id) || arr(c.scenarios).includes(e.scenario)));
+      frames.push({ kind: "text", key: e.id, e, title: e.title, label: e.text.label,
+        before: e.text.before, after: e.text.after, result, compact: Boolean(result || shared || e.kind === "command") });
+    }
+    // Keep original shot numbers for comments, annotations and deep links.
+    // The authored outcome can be the last step of a longer capture.
+    const shots = arr(e.shots).map((shot, i) => screenshotFrame(e, shot, i + 1));
+    const states = arr(review.visualStates).filter(s => shots.some(f => s.shot === e.scenario + "#" + f.n));
+    const focus = states.find(s => arr(s.cards).includes(item.id)) || states[0];
+    const index = focus && shots.findIndex(f => focus.shot === e.scenario + "#" + f.n);
+    if (index > 0) shots.unshift(...shots.splice(index, 1));
+    frames.push(...shots);
     if (!e.text && !arr(e.shots).length) frames.push({ kind: "missing", key: e.id, e, title: e.title });
   }
-  if (!frames.length && !item.sweep && arr(item.scenarios).length)
-    frames.push({ kind: "missing", key: "none", title: "Not captured yet" });
+  // Show the first supporting result with the risk, before asking for a decision.
+  if (item.kind === "finding") {
+    const direct = frames.find(f => f.result?.answers && !f.result.example && !f.result.effect);
+    const supporting = direct || (!arr(review.checks).some(q => q.card === item.id) && frames.find(f => f.result && !f.result.example && !f.result.effect));
+    if (supporting) supporting.inline = true;
+  }
   return frames;
 }
 function feedbackFor(card) { return arr(review.feedback).filter(f => f.card === card.id); }
@@ -262,7 +300,7 @@ function verdictOf(card, { includeReopened = false } = {}) {
 }
 function reviewDecision(card, options) {
   const v = verdictOf(card, options);
-  return card.kind === "finding" && !FINDING_DECISIONS.has(v?.kind) ? null : v;
+  return needsDecision(card) && v?.kind === "question" ? null : v;
 }
 function findingStatus(card) {
   if (card.change === "pending") return "Waiting for an update";
@@ -270,9 +308,9 @@ function findingStatus(card) {
   const v = reviewDecision(card);
   return v ? WORD[v.kind] : "Needs decision";
 }
-function pendingFindings() {
+function pendingDecisions() {
   return orderedReviewCards(cards().filter(card =>
-    card.kind === "finding" && card.change !== "removed" && card.change !== "pending" && !reviewDecision(card)));
+    needsDecision(card) && activeItem(card) && !reviewDecision(card)));
 }
 const verdictIcon = kind => kind === "request-fix" ? "change" : kind === "accept-risk" ? "flag" : kind;
 const isChangeRequest = feedback => feedback.action === "suggest" || feedback.action === "request-fix";
@@ -305,7 +343,7 @@ function agentConnectionPrompt({ pending = 0, composing = false, lines = false, 
     (review.working ? " Use --working for the Vire commands." : "");
   const preview = el("p", { class: "agent-prompt-text" }, prompt);
   const compact = composing || lines || code;
-  const details = compact && el("details", { class: "agent-prompt-preview" }, el("summary", {}, "View prompt"), preview);
+  const details = el("details", { class: "agent-prompt-preview" }, el("summary", {}, "View prompt"), preview);
   const copyLabel = [icon("copy", 16, 1.7), "Copy prompt"];
   let copyTimer;
   const action = btn(copyLabel, async () => {
@@ -316,7 +354,7 @@ function agentConnectionPrompt({ pending = 0, composing = false, lines = false, 
       copyTimer = setTimeout(() => fill(action, copyLabel), 2500);
       toast("Prompt copied. Paste it into your AI chat.");
     } catch {
-      if (details) details.open = true;
+      details.open = true;
       const selection = document.getSelection();
       if (selection && preview.isConnected) {
         const range = document.createRange();
@@ -328,39 +366,27 @@ function agentConnectionPrompt({ pending = 0, composing = false, lines = false, 
         toast("Select the prompt to copy it.");
       }
     }
-  }, { class: "btn big yellow", "data-focus": lines ? "diff:line-agent" : "copy-agent-prompt" });
-  const lead = pending ? (pending === 1 ? "1 item needs a reply. " : pending + " items need a reply. ") :
+  }, { class: "btn", "data-focus": lines ? "diff:line-agent" : "copy-agent-prompt" });
+  const lead = pending ? (pending === 1 ? "1 message needs a reply. " : pending + " messages need a reply. ") :
     composing ? "Your message will be saved. " : "";
   const directions = lines ? "The request is saved. Copy the prompt into this project’s AI chat to continue." :
     composing ? "Paste the copied prompt into this project’s AI chat." :
-      "Copy the prompt, then paste it into the AI chat for this project. Replies appear in Vire.";
+      "Paste the prompt into this project’s AI chat to get replies in Vire.";
   const title = preparationFailed ? "Background reviewer paused" : agentState.wake === "failed" ? "Reconnect your AI agent" : "Connect your AI agent";
   const headingID = code ? "code-agent-prompt-title" : lines ? "line-agent-prompt-title" : "agent-prompt-title";
   return el("section", { class: "agent-prompt" + (compact ? " compact" : ""), "aria-labelledby": headingID },
     el("div", { class: "agent-prompt-heading" }, el("span", { class: "agent-prompt-icon" }, icon("message", 18, 1.8)),
       el("div", {}, el(pending || preparationFailed ? "h2" : "h3", { id: headingID }, title),
         el("p", { id: composing ? "question-delivery" : null }, lead, directions))),
-    action, details || preview);
-}
-function progress(items = todoCards()) {
-  const list = items.filter(card => card.change !== "pending");
-  const reviewed = list.filter(card => verdictOf(card, { includeReopened: true }));
-  return { total: list.length, done: reviewed.filter(card => reviewDecision(card)).length, started: reviewed.length > 0 };
-}
-function allItemIds() {
-  return [...todoCards(), ...earlierCards(), ...sweepItems()].map(item => item.id);
-}
-function nextUndecided(fromId) {
-  const queue = [...pendingFindings(), ...todoCards().filter(card => card.kind !== "finding" && card.change !== "pending")];
-  const i = queue.findIndex(card => card.id === fromId);
-  const rest = i < 0 ? queue : queue.slice(i + 1).concat(queue.slice(0, i));
-  return rest.find(card => !reviewDecision(card))?.id || null;
+    action, details);
 }
 function nextItem(fromId) {
-  const undecided = nextUndecided(fromId);
-  if (undecided) return undecided;
-  const ids = allItemIds();
-  return ids.length ? ids[(ids.indexOf(fromId) + 1) % ids.length] : "summary";
+  const list = readingList();
+  const index = list.findIndex(item => item.id === fromId);
+  if (index >= 0) return list[index + 1]?.id || "summary";
+  const others = [...orderedReviewCards(cards().filter(c => !inReadingList(c))), ...sweepItems()];
+  const at = others.findIndex(item => item.id === fromId);
+  return at >= 0 && others[at + 1] ? others[at + 1].id : "summary";
 }
 
 /* ---------- Journeys: status and layout ---------- */
@@ -413,7 +439,9 @@ function stepInfo(j, step) {
   else if (shots.length) status = "same";
   else if (arr(step.cards).length || effects.length) status = "changed";
   else status = "same";
-  return { step, shots, effects, findings, findingCue, status, reviewItems, otherOutcomes, linked, noShot: !j.map && status !== "same" && !shots.length };
+  const statusLabel = status === "same" ? (shots.length ? "Same image" : "Context") :
+    status === "changed" && !shots.length ? "Behavior" : null;
+  return { step, shots, effects, findings, findingCue, status, statusLabel, reviewItems, otherOutcomes, linked, noShot: !j.map && status !== "same" && !shots.length };
 }
 
 /* ---------- Rendering ---------- */
@@ -421,6 +449,38 @@ function stepInfo(j, step) {
 const DETAILS_ITEM_KEY = "vire-details:" + (reviewID || location.pathname) + ":";
 const DETAILS_DEFAULT_KEY = "vire-details-default";
 const unsavedDetails = new Map();
+
+// Reading depth belongs to the open review, never to a card revision.
+// Keep it separate from the technical panel and from any review decisions.
+const reading = {
+  detailed: new URLSearchParams(location.search).get("reading") === "detailed",
+  overrides: new Map()
+};
+const expandedItem = id => reading.overrides.get(id) ?? reading.detailed;
+function setReadingMode(detailed) {
+  if (reading.detailed === detailed && !reading.overrides.size) return;
+  reading.detailed = detailed;
+  reading.overrides.clear();
+  render();
+}
+function toggleExplanation(id) {
+  if (reading.overrides.has(id)) reading.overrides.delete(id);
+  else reading.overrides.set(id, !reading.detailed);
+  render();
+}
+
+function readingMode() {
+  const options = [["Concise", false], ["Detailed", true]];
+  return el("div", { class: "reading-mode" },
+    el("div", { class: "tabs", role: "group", "aria-label": "Reading mode for this review" },
+      options.map(([name, detailed]) => btn(name, () => setReadingMode(detailed), {
+        class: "seg", "aria-pressed": String(reading.detailed === detailed),
+        title: name + " view for all items", "data-focus": "reading:" + name
+      }))),
+    el("select", { "aria-label": "Reading mode for this review", "data-focus": "reading-select",
+      onchange: event => setReadingMode(event.target.value === "Detailed") },
+      options.map(([name, detailed]) => el("option", { selected: reading.detailed === detailed }, name))));
+}
 
 function readDetailsChoice(key) {
   if (unsavedDetails.has(key)) return unsavedDetails.get(key);
@@ -447,9 +507,13 @@ function toggleDetails(itemID) {
   render();
 }
 
-function readReviewLocation() {
+function readReviewLocation(initial = false) {
   const params = new URLSearchParams(location.search);
   const view = params.get("item") || "summary";
+  if (initial && params.has("explain") && view !== "summary") {
+    const expanded = params.get("explain") === "1";
+    if (expanded !== reading.detailed) reading.overrides.set(view, expanded);
+  }
   const mode = params.get("compare");
   const divider = Number(params.get("divider") || 50);
   const evidence = params.get("evidence");
@@ -460,27 +524,30 @@ function readReviewLocation() {
     if (at > 0 && Number.isInteger(zoom) && zoom >= FLOW_ZOOM_MIN && zoom <= FLOW_ZOOM_MAX) S.flowZoom.set(value.slice(0, at), zoom);
   }
   Object.assign(S, {
-    view, changes: view === "summary" && params.get("view") === "changes",
+    view,
     journey: params.get("flow"), step: params.get("step"), full: params.get("expanded") === "1",
     code: ["all", "item"].includes(params.get("files")) ? params.get("files") : null, codeFile: params.get("file"),
-    mode: mode === "swipe" || mode === "diff" ? mode : "pair",
-    swipe: Number.isInteger(divider) && divider >= 0 && divider <= 100 ? divider : 50,
+    evidence: view === "summary" ? null : evidence, comparisons: new Map(),
     showEarlier: params.get("earlier") === "1", details: detailsOpen(view, params.get("details")),
     compose: null, draft: "", marking: false, box: null, railOpen: false
   });
-  if (view !== "summary") {
-    if (evidence) S.frame.set(view, evidence);
-    else S.frame.delete(view);
-  }
+  if (S.evidence) S.comparisons.set(evidence, {
+    mode: ["swipe", "diff", "changes", "full"].includes(mode) ? mode : "pair",
+    swipe: Number.isInteger(divider) && divider >= 0 && divider <= 100 ? divider : 50
+  });
 }
 
 function writeReviewLocation(method = "replaceState") {
   const url = new URL(location.href);
   const hasItem = S.view !== "summary";
+  const comparison = S.comparisons.get(S.evidence);
   const values = {
-    item: hasItem && S.view, view: !hasItem && S.changes && "changes", flow: S.journey, step: S.step, expanded: S.full && "1",
-    evidence: hasItem && S.frame.get(S.view), compare: S.mode !== "pair" && S.mode,
-    divider: S.swipe !== 50 && String(S.swipe), details: hasItem && cardById(S.view) && (S.details ? "1" : "0"),
+    reading: reading.detailed && "detailed",
+    explain: hasItem && reading.overrides.has(S.view) && (expandedItem(S.view) ? "1" : "0"),
+    item: hasItem && S.view, flow: S.journey, step: S.step, expanded: S.full && "1",
+    evidence: hasItem && S.evidence, compare: comparison && comparison.mode !== "pair" && comparison.mode,
+    divider: comparison?.mode === "swipe" && comparison.swipe !== 50 && String(comparison.swipe),
+    details: hasItem && cardById(S.view) && (S.details ? "1" : "0"),
     earlier: S.showEarlier && "1",
     files: S.code, file: S.code && S.codeFile
   };
@@ -488,13 +555,14 @@ function writeReviewLocation(method = "replaceState") {
     if (value) url.searchParams.set(name, value);
     else url.searchParams.delete(name);
   }
+  url.searchParams.delete("view");
   url.searchParams.delete("zoom");
   for (const [id, level] of S.flowZoom) url.searchParams.append("zoom", id + ":" + level);
   if (url.href !== location.href) history[method](history.state, "", url);
 }
 
 function revealSelectedStep() {
-  if (S.code || S.changes || S.view !== "summary" || !S.journey) return;
+  if (S.code || S.view !== "summary" || !S.journey) return;
   const target = S.step ? $(flowDetailsId(S.journey)) : $(flowId(S.journey));
   target?.scrollIntoView({ block: S.step ? "nearest" : "start", inline: "nearest" });
 }
@@ -506,7 +574,7 @@ function scrollReviewToTop() {
 
 function revealInitialReviewLocation() {
   if (!S.code && S.view !== "summary") revealEvidence(initialEvidence);
-  else if (reloaded && S.view === "summary" && !S.code) scrollReviewToTop();
+  else if (reloaded && S.view === "summary" && !S.code && !S.journey) scrollReviewToTop();
   else revealSelectedStep();
 }
 
@@ -558,14 +626,15 @@ function render(historyMethod) {
   if (!S.code) codePage.expanded = false;
   renderTop();
   renderRail();
+  if (historyMethod || $("loading")) revealActiveRailRow();
   content.classList.toggle("code-page", Boolean(S.code));
   if (S.code) {
     fill(content, renderCodePage(item));
-    $("dock").hidden = true;
+    hideDock();
     restoreCodePosition(codePosition);
   } else {
     if (item) fill(content, renderItem(item));
-    else fill(content, S.changes ? renderChangeList() : renderSummary());
+    else fill(content, renderSummary());
     renderDock(item);
   }
   writeReviewLocation(historyMethod);
@@ -594,12 +663,12 @@ function render(historyMethod) {
   syncOpenReviewEvidence();
 }
 
-function go(view, { changes = false } = {}) {
-  Object.assign(S, { view, changes, compose: null, draft: "", marking: false, box: null, details: detailsOpen(view), railOpen: false, code: null, codeFile: null });
+function go(view, evidence = null) {
+  Object.assign(S, { view, evidence, comparisons: new Map(), compose: null, draft: "", marking: false, box: null, details: detailsOpen(view), railOpen: false, code: null, codeFile: null });
   if (view === "summary") Object.assign(S, { journey: null, step: null, full: false });
   render("pushState");
   scrollReviewToTop();
-  (changes ? $("all-changes-title") : $("content")).focus({ preventScroll: true });
+  $("content").focus({ preventScroll: true });
 }
 
 function renderTop() {
@@ -609,15 +678,31 @@ function renderTop() {
   const switcher = branch.closest("button");
   if (switcher) switcher.hidden = false;
   const top = $("top-actions");
-  const { total, done } = progress();
-  const parts = [btn([icon("menu", 16, 1.8), el("span", { class: "menu-label" }, "Changes")], () => { S.railOpen = !S.railOpen; render(); },
-    { class: "btn menu-toggle", "aria-label": "Changes", title: "Changes", "aria-expanded": String(S.railOpen), "data-focus": "rail-toggle" })];
-  if (!staticReview && !S.code) parts.push(changedFilesButton(true));
+  const list = readingList();
+  const pending = pendingDecisions();
+  const left = pending.length;
+  const kind = pending.every(c => c.kind === "finding") ? "risk" :
+    pending.every(c => c.kind === "decision") ? "choice" : "decision";
+  const remaining = left + " " + kind + (left === 1 ? "" : "s") + " left";
+  const summary = S.view === "summary" && !S.code;
+  const showRemaining = !staticReview && !summary && left > 0;
+  const parts = [btn([icon(S.railOpen ? "close" : "menu", 16, 1.8),
+    showRemaining ? el("span", { class: "menu-items" }, "Items", el("span", { class: "open-calls" }, remaining)) : "Items (" + list.length + ")"], () => {
+    S.railOpen = !S.railOpen;
+    render();
+    if (S.railOpen) revealActiveRailRow();
+  }, { class: "btn menu-toggle", "aria-label": "Review items (" + list.length + ")" + (showRemaining ? ", " + remaining : ""), "aria-controls": "rail",
+    "aria-expanded": String(S.railOpen), "data-focus": "rail-toggle" })];
+  if (!S.code && cards().length) parts.push(readingMode());
   if (staticReview) parts.push(el("span", { class: "shared" }, "Shared copy · feedback is off"));
-  else if (total) parts.push(el("span", { class: "hide-sm" }, done + " of " + total + (total === 1 ? " item reviewed" : " items reviewed")),
-    el("span", { class: "bar hide-sm", "aria-hidden": "true" }, el("span", { style: { width: Math.round(done / total * 100) + "%" } })));
-  if (!staticReview && review.reviewedRound !== review.round)
-    parts.push(btn("Finish round", finishRound, { class: "btn strong" + (total && done === total ? " yellow" : ""), "data-focus": "finish" }));
+  else if (showRemaining) parts.push(el("span", { class: "hide-sm" }, remaining));
+  const needsFinish = !staticReview && review.round > 0 && review.reviewedRound !== review.round;
+  const item = !S.code && cardById(S.view);
+  const finishInDock = item && needsDecision(item) && reviewDecision(item) && !left && nextItem(item.id) === "summary";
+  if (needsFinish && !finishInDock && (!summary || !list.length || list.some(c => !reviewedItem(c)))) {
+    parts.push(btn("Finish round", finishRound, { class: "btn finish-action",
+      "data-focus": "finish" }));
+  }
   fill(top, ...parts);
 }
 
@@ -634,28 +719,36 @@ function reviewAge(savedAt) {
   const days = Math.floor(minutes / 1440);
   const hours = Math.floor(minutes / 60) % 24;
   const remainder = minutes % 60;
-  return [days && days + "d", hours && hours + "h", remainder && remainder + "m"].filter(Boolean).join(" ") + " ago";
+  return [days && days + "d", hours && hours + "h", !days && remainder && remainder + "m"].filter(Boolean).join(" ") + " ago";
 }
 
 const reviewMetaID = entry => "review-meta-" + entry.path.split("/").at(-2);
+const ROUND_STATUS = { "not-started": "Not started", "in-progress": "In progress", finished: "Finished" };
 
 function paintReviewMeta(node, entry) {
   const label = entry.reviewing ? "Reviewing…" : reviewAge(entry.savedAt);
   const datetime = entry.reviewing ? "" : entry.savedAt || "";
-  if (node.dataset.label === label && node.dataset.datetime === datetime) return;
-  Object.assign(node.dataset, { label, datetime });
-  node.classList.toggle("reviewing", Boolean(entry.reviewing));
-  if (entry.reviewing) {
-    fill(node, el("span", { class: "reviewing-dot", "aria-hidden": "true" }), label);
-  } else {
-    fill(node, label && el("time", { datetime, title: new Date(datetime).toLocaleString() }, label));
-  }
+  const status = ROUND_STATUS[entry.roundStatus];
+  const round = entry.round && status ? "Round " + entry.round + " · " + status : "";
+  if (node.dataset.label === label && node.dataset.datetime === datetime && node.dataset.round === round) return;
+  Object.assign(node.dataset, { label, datetime, round });
+  fill(node,
+    round && el("span", { class: "review-round " + entry.roundStatus },
+      entry.roundStatus === "finished" && icon("approve", 14),
+      entry.roundStatus === "in-progress" && icon("clock", 14), round),
+    entry.reviewing
+      ? el("span", { class: "review-list-preparing" }, el("span", { class: "reviewing-dot", "aria-hidden": "true" }), label)
+      : label && el("time", { datetime, title: new Date(datetime).toLocaleString() }, label));
 }
 
 function reviewListLink(entry) {
   const href = cleanReviewLinks ? entry.path.replace(keyPath, "/") : entry.path;
   const meta = reviewsHome && el("span", { class: "review-list-meta", id: reviewMetaID(entry) });
   if (meta) paintReviewMeta(meta, entry);
+  if (entry.roundStatus === "unavailable") {
+    return el("span", { class: "review-home-link", "aria-disabled": "true" },
+      el("span", { class: "review-branch-name" }, entry.branch), el("span", { class: "review-list-meta" }, "Unavailable"));
+  }
   return el("a", {
     href, class: reviewsHome ? "review-home-link" : null, "aria-current": location.pathname === href ? "page" : null,
     "aria-label": reviewsHome ? entry.branch : null, "aria-describedby": meta ? meta.id : null,
@@ -733,7 +826,7 @@ async function loadReviewList(target, live = false) {
     if (reviewsHome) {
       const structure = JSON.stringify(repositories.map(repo =>
         [repo.id, repo.name, reviewWorktrees(repo).map(tree =>
-          [tree.id, tree.name, tree.primary, tree.reviews.map(entry => [reviewMetaID(entry), entry.branch, entry.codeDrafts, entry.draftStamp])])]));
+          [tree.id, tree.name, tree.primary, tree.reviews.map(entry => [reviewMetaID(entry), entry.branch, entry.codeDrafts, entry.draftStamp, entry.roundStatus === "unavailable"])])]));
       if (live) {
         for (const repo of repositories) {
           for (const entry of repo.reviews) {
@@ -1058,10 +1151,10 @@ async function finishRound() {
   const round = review.round;
   await Promise.all([codeIndex?.ready, refreshCodeThreads().catch(() => {})]);
   if (round !== review.round || $("finish-round-dialog")) return;
-  const open = pendingFindings();
+  const open = pendingDecisions();
   if (open.length) {
     go(open[0].id);
-    toast(open.length === 1 ? "One finding still needs a decision." : open.length + " findings still need a decision.", { problem: true });
+    toast(open.length === 1 ? "One decision remains." : open.length + " decisions remain.", { problem: true });
     return;
   }
   const { remaining } = fileReviewProgress() || { remaining: codeIndex?.files?.length };
@@ -1133,59 +1226,104 @@ function rowNote(card) {
   if (question) return feedbackStatus(question);
   return null;
 }
-function railRow(item, { needsDecision = false } = {}) {
+const markedReviewed = card => Boolean(card.revision && review.reviewedItems?.[card.id] === card.revision);
+const savingMarks = new Set();
+
+function reviewMark(card, place) {
+  if (!decidable(card) || needsDecision(card)) return null;
+  const checked = markedReviewed(card);
+  const action = checked ? "Mark as unreviewed" : "Mark as reviewed";
+  const circle = el("span", { class: "ring", "aria-hidden": "true" }, checked && icon("approve", 13, 2.6));
+  const sidebar = place === "sidebar";
+  return btn([circle, !sidebar && (checked ? "Reviewed" : action)], async () => {
+    if (savingMarks.has(card.id)) return;
+    savingMarks.add(card.id);
+    try {
+      await post("item-reviewed", { card: card.id, revision: card.revision, reviewed: !checked });
+      await refresh();
+    } catch (error) {
+      toast(error.message, { problem: true });
+      if (error.status === 409) await refresh().catch(() => {});
+    } finally { savingMarks.delete(card.id); }
+  }, {
+    class: "review-mark " + (sidebar ? "sidebar-mark" : place === "dock" ? "btn big" : "btn"),
+    role: "checkbox", "aria-checked": String(checked), "aria-label": sidebar ? "Reviewed · " + card.title : "Mark as reviewed",
+    title: action, "data-focus": "review-mark:" + place + ":" + card.id
+  });
+}
+
+function railRow(item, { needsDecision: pending = false } = {}) {
   const card = item.sweep ? null : item;
   const v = card && verdictOf(card);
   const note = card && rowNote(card);
   const findingDecision = card?.kind === "finding" && card.change !== "pending" && card.change !== "removed" && FINDING_DECISIONS.has(v?.kind);
-  const status = item.sweep ? "visual sweep" : needsDecision ? "Needs decision" : WORD[v?.kind] || "not reviewed yet";
-  const marker = needsDecision ? icon("warning", 18, 1.6, { class: "rail-finding-icon rail-risk-icon" }) :
-    findingDecision ? icon(verdictIcon(v.kind), 18, 1.6, { class: "rail-finding-icon" }) : ringFor(v);
-  return el("button", { type: "button", class: "row", "aria-current": String(!S.code && S.view === item.id), "data-focus": "row:" + item.id,
+  const mark = reviewMark(card, "sidebar");
+  const status = mark ? (markedReviewed(card) ? "Reviewed" : "Not reviewed") :
+    item.sweep ? "visual sweep" : pending ? "Needs decision" : WORD[v?.kind] || "Details";
+  const marker = pending ? icon(card.kind === "finding" ? "flag" : "question", 18, 1.8,
+    { class: "rail-finding-icon " + (card.kind === "finding" ? "rail-risk-icon" : "rail-choice-icon") }) :
+    findingDecision ? icon(verdictIcon(v.kind), 18, 1.6, { class: "rail-finding-icon" }) : !v && card && !needsDecision(card) ? icon("right", 16) : ringFor(v);
+  const link = el("button", { type: "button", class: "row", "aria-current": String(!S.code && S.view === item.id), "data-focus": "row:" + item.id,
     "aria-label": [item.title, status, note?.[1]].filter(Boolean).join(", "), onclick: () => go(item.id) },
-  marker, el("span", { class: "row-text" }, el("span", {}, item.title),
-    findingDecision && el("span", { class: "row-note" }, WORD[v.kind]),
+  !mark && marker, el("span", { class: "row-text" }, el("span", {}, item.title),
+    pending && el("span", { class: "row-note " + (card.kind === "finding" ? "warn" : "moved") }, card.kind === "finding" ? "Risk" : "Product choice"),
+    !pending && card && needsDecision(card) && activeItem(card) && v && el("span", { class: "row-note" }, WORD[v.kind]),
+    mark && v?.kind === "change" && el("span", { class: "row-note" }, "Change requested"),
     note && el("span", { class: "row-note " + note[0] }, note[1])));
+  return mark ? el("div", { class: "review-row" }, mark, link) : link;
 }
 
-function railGroup(title, items, { priority = false } = {}) {
-  return el("div", { class: "quick-rail-group" + (priority ? " rail-priority" : ""), role: "group",
-    "aria-label": priority ? title + " (" + items.length + ")" : title },
-    el("p", { class: "quick-rail-label", "aria-hidden": "true" }, title,
-      priority && el("span", { class: "rail-risk-count" }, String(items.length))),
-    items.map(item => railRow(item, { needsDecision: priority })));
+const mobileRail = matchMedia("(max-width: 1000px)");
+function closeRail() {
+  if (!S.railOpen) return;
+  S.railOpen = false;
+  render();
+}
+mobileRail.addEventListener("change", closeRail);
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && S.railOpen && !document.querySelector("dialog[open]")) {
+    closeRail();
+    document.querySelector('[data-focus="rail-toggle"]')?.focus({ preventScroll: true });
+  }
+});
+
+function revealActiveRailRow() {
+  const list = $("rail-items");
+  const row = list.querySelector('[aria-current="true"]');
+  if (!row || !list.clientHeight) return;
+  const bounds = list.getBoundingClientRect(), target = row.getBoundingClientRect();
+  if (target.bottom > bounds.bottom) list.scrollTop += target.bottom - bounds.bottom + 8;
+  else if (target.top < bounds.top) list.scrollTop += target.top - bounds.top - 8;
 }
 
 function renderRail() {
   const rail = $("rail");
   rail.classList.toggle("open", S.railOpen);
+  $("main").inert = mobileRail.matches && S.railOpen;
   rail.classList.toggle("code-review-expanded", codePage.expanded);
-  const risks = pendingFindings();
-  const riskIDs = new Set(risks.map(card => card.id));
-  const changes = [], decisions = [];
-  for (const card of todoCards()) {
-    if (riskIDs.has(card.id)) continue;
-    if (card.kind === "finding" && card.change !== "pending" && reviewDecision(card)) decisions.push(card);
-    else changes.push(card);
-  }
-  const earlier = [...earlierCards().filter(card => !riskIDs.has(card.id)), ...sweepItems()];
-  const hasCurrentItems = risks.length || changes.length || decisions.length;
-  const showEarlier = S.showEarlier || !hasCurrentItems;
-  const { total, done } = progress(changes);
-  const grouped = hasQuickReview();
+  const list = orderedReviewCards(cards().filter(inReadingList));
+  const readable = list.filter(activeItem);
+  const archived = orderedReviewCards(cards().filter(c => !inReadingList(c)));
+  const extra = sweepItems();
+  const earlier = [...archived, ...extra];
+  const earlierLabel = !archived.length ? "Other screenshots" : !extra.length ? "Earlier items" : "Earlier items and screenshots";
+  const showEarlier = S.showEarlier || !list.length || earlier.some(item => item.id === S.view);
+  const progressLabel = !staticReview && readable.length ?
+    readable.filter(reviewedItem).length + "/" + readable.length + " reviewed" : String(list.length);
   fill($("rail-nav"),
-    el("button", { type: "button", class: "row summary-row", "aria-current": String(!S.code && !S.changes && S.view === "summary"), "data-focus": "row:summary", onclick: () => go("summary") },
+    el("button", { type: "button", class: "row summary-row", "aria-current": String(!S.code && S.view === "summary"), "data-focus": "row:summary", onclick: () => go("summary") },
       icon("summary", 18, 1.6), "Summary"),
-    !staticReview && changedFilesButton(false));
+    !staticReview && changedFilesButton(),
+    !staticReview && review.round > 0 && review.reviewedRound !== review.round &&
+      btn([icon("approve", 17), "Finish round"], () => { closeRail(); finishRound(); },
+        { class: "row summary-row rail-finish", "data-focus": "finish-mobile" }));
   fill($("rail-items"),
-    risks.length && railGroup("Risks needing a decision", risks, { priority: true }),
-    changes.length && el("div", { class: "rail-head" }, el("span", {}, "Changes to review"), el("span", { class: "mono" }, String(total - done))),
-    grouped ? reviewGroups(changes).map(group => railGroup(group.title, group.items)) : changes.map(item => railRow(item)),
-    decisions.length && railGroup("Decisions made", decisions),
-    !hasCurrentItems && el("p", { class: "rail-empty" }, "Nothing new to review."),
+    list.length && el("div", { class: "rail-head" }, el("span", {}, isUpdateRound() ? "This round" : "Review"), el("span", {}, progressLabel)),
+    list.map(item => railRow(item, { needsDecision: needsDecision(item) && activeItem(item) && !reviewDecision(item) })),
+    !list.length && !earlier.length && el("p", { class: "rail-empty" }, "Nothing new to review."),
     earlier.length && el("button", { type: "button", class: "earlier", "aria-expanded": String(showEarlier), "data-focus": "earlier",
       onclick: () => { S.showEarlier = !showEarlier; render(); } },
-    icon("right", 12, 2.2), el("span", { class: "grow" }, "Reviewed earlier"), el("span", { class: "mono" }, String(earlier.length))),
+    icon("right", 12, 2.2), el("span", { class: "grow" }, earlierLabel), el("span", { class: "mono" }, String(earlier.length))),
     showEarlier && earlier.map(item => railRow(item))
   );
 }
@@ -1218,7 +1356,7 @@ function capturePromptButton(key, showError = message => toast(message, { proble
       clearTimeout(target.copyTimer);
       target.copyTimer = setTimeout(() => fill(target, icon("copy", 15), label), 2500);
     } catch { showError("Couldn’t copy the prompt."); }
-  }, { class: "btn yellow", "data-focus": "capture-prompt:" + key });
+  }, { class: "btn", "data-focus": "capture-prompt:" + key });
 }
 
 const captureNoticeStorageKey = "vire-dismissed-capture:" + reviewPagePath;
@@ -1234,7 +1372,7 @@ function captureStatusNotice(summary = false) {
     description = phase === "waiting" ? "Your agent is waiting. Review the setup to start the run."
       : "Allow the setup so your agent can collect before-and-after results.";
     action = btn([captureSetupLabel, icon("right", 14, 2)], event => openReviewEvidence(event.currentTarget, "plan"), {
-      class: "btn yellow", "aria-haspopup": "dialog", "aria-controls": "review-evidence-dialog",
+      class: "btn", "aria-haspopup": "dialog", "aria-controls": "review-evidence-dialog",
       "data-focus": "capture-approval"
     });
   } else if (phase === "running" || (phase === "waiting" && approved)) {
@@ -1277,6 +1415,10 @@ function captureStatusNotice(summary = false) {
       el("strong", {}, title), el("span", {}, description)), action);
 }
 
+const supportingNotes = () => arr(review.groups).filter(group => group.description || group.table);
+const stateCards = () => cards().filter(card => card.kind === "state" && card.change !== "removed");
+const evidenceVersion = () => JSON.stringify([review.readiness, review.overview, reviewGaps(), planState, supportingNotes(), stateCards()]);
+
 function evidenceButton() {
   const state = review.readiness?.status;
   const notes = review.overview;
@@ -1286,10 +1428,9 @@ function evidenceButton() {
     tone = " problem";
   } else {
     if (state === "waived") label = "Screenshots skipped";
-    else if (notes?.gaps?.length) {
-      label = "Evidence gaps";
-      tone = " problem";
-    } else if (notes?.verified?.length) label = "Evidence";
+    else if (reviewGaps().length) {
+      label = "View evidence";
+    } else if (notes?.verified?.length || stateCards().length || supportingNotes().length) label = "View evidence";
   }
   if (!label) return null;
   return btn([label, icon("right", 12, 1.8)], event => openReviewEvidence(event.currentTarget, "evidence"), {
@@ -1309,7 +1450,7 @@ function openReviewEvidence(trigger, pane) {
 
 function syncOpenReviewEvidence() {
   if (!$("review-evidence-dialog").open || evidencePane === "skip") return;
-  if (evidenceSnapshot !== JSON.stringify([review.readiness, review.overview, planState])) renderReviewEvidence(evidencePane, true);
+  if (evidenceSnapshot !== evidenceVersion()) renderReviewEvidence(evidencePane, true);
 }
 
 function renderReviewEvidence(pane, focus = false) {
@@ -1322,7 +1463,7 @@ function renderReviewEvidence(pane, focus = false) {
   const remembered = pane === "plan" && dialog.dataset.plan === plan.id && $("capture-remember")?.checked;
   dialog.dataset.plan = pane === "plan" ? plan.id : "";
   evidencePane = pane;
-  evidenceSnapshot = JSON.stringify([readiness, review.overview, planState]);
+  evidenceSnapshot = evidenceVersion();
 
   let title = "Evidence", body;
   const message = el("p", { class: "evidence-error", role: "status", hidden: true });
@@ -1385,7 +1526,10 @@ function renderReviewEvidence(pane, focus = false) {
     const notes = review.overview;
     const noteList = (label, items) => items?.length && el("section", { class: "evidence-notes" },
       el("h3", {}, label), el("ul", {}, items.map(text => el("li", {}, text))));
-    const verification = [noteList("Checked", notes?.verified), noteList("Evidence gaps", notes?.gaps)].filter(Boolean);
+    const verification = [noteList("Checked", notes?.verified), noteList("Still to check", reviewGaps()), renderStates(),
+      ...supportingNotes().map(group => el("section", { class: "evidence-notes" }, el("h3", {}, group.title),
+        group.description && el("p", {}, group.description), group.table && quickTable(group.table)))
+    ].filter(Boolean);
     const active = planState?.phase === "running" || (planState?.phase === "waiting" && planState.approved);
     const next = planState?.phase === "failed" && planState.needsRun && planState.approved ? "retry" : readiness?.nextAction;
     const copy = draft && !staticReview && !active && capturePromptButton(next, showError);
@@ -1408,137 +1552,11 @@ function renderReviewEvidence(pane, focus = false) {
 
 /* ---------- Summary ---------- */
 
-const expandedReviewGroups = new Map();
-
-function hasQuickReview() {
-  const overview = review.overview || {};
-  return arr(overview.verified).length || arr(overview.gaps).length || arr(review.groups).length ||
-    cards().some(card => card.kind === "finding" && card.change !== "removed");
-}
-
-function reviewGroups(list, includeDetails = false) {
-  const remaining = new Map(list.map(card => [card.id, card]));
-  const groups = [];
-  for (const group of arr(review.groups)) {
-    const items = arr(group.cards).flatMap(id => {
-      const card = remaining.get(id);
-      remaining.delete(id);
-      return card ? [card] : [];
-    });
-    if (items.length || (includeDetails && (group.table || group.description))) {
-      groups.push({ ...group, key: "group:" + group.id, items });
-    }
-  }
-  const ungrouped = [...remaining.values()];
-  const findings = ungrouped.filter(card => card.kind === "finding");
-  const other = ungrouped.filter(card => card.kind !== "finding");
-  if (findings.length) groups.push({ key: "findings", title: "Findings", items: findings });
-  if (other.length) groups.push({ key: "changes", title: groups.length ? "Other changes" : "Changes", items: sortCards(other) });
-  const isFinding = card => card.kind === "finding";
-  for (const group of groups) {
-    group.findings = group.items.filter(isFinding).length;
-    group.items.sort((a, b) => Number(isFinding(b)) - Number(isFinding(a)));
-  }
-  return groups.sort((a, b) => Number(Boolean(b.findings)) - Number(Boolean(a.findings)));
-}
-
-function orderedReviewCards(list) {
-  if (!hasQuickReview()) return sortCards(list);
-  const ordered = reviewGroups(list).flatMap(group => group.items);
-  return [...ordered.filter(card => card.kind === "finding"), ...ordered.filter(card => card.kind !== "finding")];
-}
-
-function summaryActions(hasChanges) {
-  const findings = staticReview
-    ? orderedReviewCards(cards().filter(card => card.kind === "finding" && card.change !== "removed" && card.change !== "pending"))
-    : pendingFindings();
-  const first = findings[0];
-  const count = findings.length;
-  if (!first && !hasChanges) return null;
-  return el("div", { class: "quick-actions" },
-    first && btn(["Review " + count + (count === 1 ? " finding" : " findings"), icon("arrow", 16)], () => go(first.id),
-      { class: "btn yellow", "data-focus": "quick-start" }),
-    hasChanges && btn([icon("summary", 16), "All changes"], () => go("summary", { changes: true }),
-      { class: "btn", "data-focus": "quick-changes" }));
-}
-
-function quickGroupItem(card) {
-  const finding = card.kind === "finding";
-  const decision = finding ? WORD[reviewDecision(card)?.kind] : WORD[verdictOf(card)?.kind];
-  return el("li", {},
-    btn([el("span", { class: "quick-item-title" }, card.title),
-      decision && el("span", { class: "quick-item-decision" }, decision), icon("right", 15)],
-    () => go(card.id), { class: "quick-item", "data-focus": "quick-card:" + card.id }));
-}
-
 function quickTable({ title, columns, rows }) {
   return el("div", { class: "quick-table-wrap scroll", role: "region", "aria-label": title || "Review table", tabindex: "0" },
     el("table", { class: "quick-table" }, el("caption", {}, title || "Review table"),
       el("thead", {}, el("tr", {}, columns.map(label => el("th", { scope: "col" }, label)))),
       el("tbody", {}, rows.map(row => el("tr", {}, row.map((value, i) => el(i ? "td" : "th", i ? {} : { scope: "row" }, value)))))));
-}
-
-function quickGroup(group, expanded) {
-  const summary = el("summary", { "data-focus": "quick-group:" + group.key },
-    icon("right", 14, 2),
-    el("span", { class: "quick-group-title" }, group.title),
-    el("span", { class: "quick-group-count" }, group.findings
-      ? group.findings + (group.findings === 1 ? " finding" : " findings")
-      : group.items.length ? group.items.length + (group.items.length === 1 ? " change" : " changes") : ""));
-  const details = el("details", { class: "quick-group" + (group.findings ? " has-findings" : ""), "data-review-group": group.key,
-    open: expandedReviewGroups.get(group.key) ?? expanded }, summary,
-    el("div", { class: "quick-group-body" },
-      group.description && el("p", { class: "quick-group-description" }, group.description),
-      group.items.length && el("ul", { class: "quick-items" }, group.items.map(quickGroupItem)),
-      group.table && quickTable(group.table)));
-  summary.addEventListener("click", () => expandedReviewGroups.set(group.key, !details.open));
-  return details;
-}
-
-function renderSummary() {
-  const t = review.ticket || {};
-  const c = review.commits || {};
-  const list = journeys();
-  const grouped = hasQuickReview();
-  const hasChanges = cards().some(card => card.change !== "removed") ||
-    arr(review.groups).some(group => group.table || group.description) ||
-    sweepItems().length;
-  const pending = arr(review.feedback).filter(f => isWebFollowUp(f) && !f.answer).length;
-  for (const id of S.flowZoom.keys()) if (!list.some(j => j.id === id)) S.flowZoom.delete(id);
-  if (!list.length) Object.assign(S, { journey: null, step: null, full: false });
-
-  const preparing = agentState.reviewer === "queued" || agentState.reviewer === "preparing";
-  const intro = el("div", { class: "intro review-intro" },
-    el("div", { class: "intro-labels" }, el("span", { class: "kicker" }, grouped ? "Quick Review" : "Summary"),
-      evidenceButton(), summaryActions(hasChanges)),
-    el("h1", {}, review.headline || (review.summary ? "What this branch changes" : "Preparing the review")),
-    el("div", { class: "meta" },
-      el("span", {}, t.found ? "Ticket · " + (t.title || t.reference) : "No ticket found"),
-      c.mergeBase && el("span", { class: "mono", title: c.mergeBase + " → " + c.head }, c.mergeBase.slice(0, 7) + " → " + (c.head || "").slice(0, 7)),
-      el("span", {}, "Round " + review.round)),
-    review.summary ? el("p", { class: "lead summary-description" }, el("span", {}, review.summary))
-      : el("p", { class: "lead" }, "The agent is still recording what this branch changes. This page updates on its own."));
-  return el("div", { class: grouped ? "stack quick-review" : "stack" }, intro,
-    captureStatusNotice(true),
-    list.length && renderFlows(list),
-    !staticReview && preparing && el("p", { class: "note", role: "status" }, icon("clock", 16), "Review in progress"),
-    !staticReview && (pending || agentState.reviewer === "failed") && agentConnectionPrompt({ pending }));
-}
-
-function renderChangeList() {
-  const groups = reviewGroups(cards().filter(card => card.change !== "removed"), true);
-  const extras = sweepItems().map(item => el("button", { type: "button", class: "tile changed", onclick: () => go(item.id) },
-    el("span", { class: "tile-top" }, tag("changed", "Visual sweep")),
-    el("span", { class: "tile-title" }, item.title), el("span", { class: "tile-sub" }, "Captured to catch side effects. Nothing to approve.")));
-  return el("section", { class: "stack", "aria-labelledby": "all-changes-title" },
-    el("header", { class: "change-list-header" },
-      el("h1", { id: "all-changes-title", tabindex: "-1" }, "All changes"),
-      btn("Back to summary", () => go("summary"), { class: "btn" })),
-    groups.length && el("div", { class: "quick-groups" }, groups.map(group => quickGroup(group, groups.length === 1 || Boolean(group.findings)))),
-    extras.length && el("section", { class: "section", "aria-labelledby": "also" },
-      el("h2", { class: "kicker", id: "also" }, "Also in this branch"), el("div", { class: "grid2" }, extras)),
-    !groups.length && !extras.length && el("p", { class: "lead" }, "No changes recorded."),
-    renderStates());
 }
 
 function stateChecked(card) {
@@ -1547,10 +1565,10 @@ function stateChecked(card) {
 }
 
 function renderStates() {
-  const rows = cards().filter(card => card.kind === "state" && card.change !== "removed");
+  const rows = stateCards();
   if (!rows.length) return null;
-  return el("section", { class: "section", "aria-labelledby": "states" },
-    el("span", { class: "kicker", id: "states" }, "States checked"),
+  return el("section", { class: "evidence-notes", "aria-labelledby": "states" },
+    el("h3", { id: "states" }, "States checked"),
     el("div", { class: "states" }, STATES.map(name => {
       const row = rows.find(card => card.state === name);
       const checked = row && stateChecked(row);
@@ -1571,9 +1589,9 @@ function renderFlows(list) {
 
   const legend = el("div", { class: "legend", role: "group", "aria-label": "Flow legend" },
     el("span", {}, el("i", { class: "new" }), "New"), el("span", {}, el("i", { class: "changed" }), "Changed"),
-    el("span", {}, el("i"), "Same"), list.some(j => !j.map) && el("span", {}, el("i", { class: "none" }), "No screenshot"));
+    el("span", {}, el("i"), "Context or same image"), list.some(j => !j.map) && el("span", {}, el("i", { class: "none" }), "No screenshot"));
   return el("section", { class: "review-flows", "aria-label": "Flows", id: "review-flows", tabindex: "-1", "data-focus": "quick-jump-flow" },
-    !S.full && el("header", { class: "flow-section-head" }, el("h2", {}, "Flow"), legend),
+    !S.full && el("header", { class: "flow-section-head" }, el("h2", {}, "Selected path"), legend),
     list.map(j => renderFlow(j, S.full && j === selected ? legend : null)));
 }
 
@@ -1647,10 +1665,20 @@ function cardForShot(s, preferred) {
   return null;
 }
 function openAt(id, key) {
-  if (key) S.frame.set(id, key);
-  else S.frame.delete(id);
-  go(id);
+  go(id, key);
   revealEvidence(key);
+}
+
+function stepDescription(info) {
+  if (info.step.note?.trim()) return info.step.note;
+  const items = arr(info.step.cards).map(cardById).filter(c => c && activeItem(c));
+  const effects = info.effects.map(e => e.label);
+  if (effects.length) return [...new Set(effects)].join(" · ");
+  if (items.length === 1) {
+    const c = items[0];
+    return c.impact || c.failure || (c.before && c.after ? "Before — " + c.before + " Now — " + c.after : c.choice || c.stored);
+  }
+  return items.map(c => c.impact || c.failure || c.after || c.choice || c.stored).filter(Boolean).join(" · ");
 }
 
 function renderInspector(j, lay, stepId) {
@@ -1659,8 +1687,8 @@ function renderInspector(j, lay, stepId) {
   if (!n) return renderStepDetails({ id });
   const titleId = flowStepTitleId(j.id);
   if (n.pill) return renderStepDetails({
-    id, titleId, status: "same", title: n.members.map(m => stepTitle(j, m)).join(", "),
-    text: "Nothing changed on these " + n.members.length + " steps. Vire folds them so the changes stand out."
+    id, titleId, status: "same", statusLabel: "Context", title: n.members.map(m => stepTitle(j, m)).join(", "),
+    text: "These steps provide context for the next change."
   });
   const i = n.info, step = i.step;
   const first = i.shots[0];
@@ -1688,7 +1716,7 @@ function renderInspector(j, lay, stepId) {
     : shotAt || (effectCard && { card: effectCard });
   const shot = first?.shot;
   return renderStepDetails({
-    id, titleId, stepId: step.id, status: i.status, title: step.title, text: step.note, missingScreenshot: i.noShot,
+    id, titleId, stepId: step.id, status: i.status, statusLabel: i.statusLabel, title: step.title, text: stepDescription(i), missingScreenshot: i.noShot,
     frame: shot && { before: shot.before && reviewResource(shot.before), after: shot.after && reviewResource(shot.after) },
     captureContext: shot?.context,
     openScreenshots: (trigger, side) => showScreenshots(shot, trigger, side),
@@ -1701,19 +1729,30 @@ function renderInspector(j, lay, stepId) {
 function itemNotes(card) {
   const notes = [];
   if (card.change === "pending") notes.push(["", "clock", "The code behind this changed. Vire is waiting for the agent to describe it again."]);
-  if (card.change === "removed") notes.push(["", "clock", "This change is no longer in the branch."]);
+  if (card.change === "removed") {
+    const check = recheckFor(card);
+    notes.push(["", "clock", check ? statusText(check.status) + " · " + check.text + " The original report follows." :
+      "This is an earlier report. The item is no longer listed in the current review."]);
+  }
   const older = feedbackFor(card).findLast(f => f.revision < card.revision && (f.action === "suggest" || f.action === "request-fix") && f.text);
   if (older) notes.push(["ask", verdictIcon(VERDICT[older.action]),
     "You asked for a change: “" + older.text + "” This has changed since."]);
   return notes;
 }
 function itemPairRows(card) {
-  if (card.before || card.after) return [["Before", card.before || "—"], ["Now", card.after || "—"]];
+  if (card.before || card.after) {
+    const impact = card.impact && ![card.title, card.before, card.after].includes(card.impact) && card.impact;
+    return [
+      ["Before", card.before || "—"],
+      ["Now", [card.after || "—", impact && el("p", { class: "outcome-limit" }, impact)]]
+    ];
+  }
   if (card.case || card.choice) return [
-    ["What did the team have to decide?", card.case || "—"], ["What did the team decide?", card.choice ? el("strong", {}, card.choice) : "—"]
+    ...(!card.prompt ? [["Question", card.case || "—"]] : []), ["Chosen approach", card.choice || "—"],
+    ["Reason", card.reason], ["Other options", arr(card.alternatives).join(" · ")]
   ];
   if (card.existing || card.stored) return [
-    ["What happens to data already saved?", card.existing || "—"], ["What will the app save?", card.stored || "—"]
+    ["Existing data", card.existing || "—"], ["New data", card.stored || "—"]
   ];
   if (card.state) return [
     ["What did we want to check?", STATE_CHECK[card.state] || card.state],
@@ -1733,14 +1772,15 @@ function detailRows(card) {
   const sources = arr(card.sources).length ? sourceFileLinks(card) : null;
   return [
     ["Who", card.role], ["Where", card.surface], ["When", card.trigger],
-    ["Checked", { verified: "Vire captured it", inferred: "Read from the code, not captured", unverified: "Not checked yet" }[card.status]],
-    ["Label", card.label],
+    ["Checked", cardStatusText(card)],
+    ...arr(review.checks).filter(q => q.card === card.id && q.gap).flatMap(q =>
+      [["Not tested", q.gap], ["What was tried", q.attempt]]),
+    ...arr(card.claims).map(claim => [claim.example ? exampleLabel(claim) : statusText(claim.status), claim.text]),
+    ["Label", card.label], ["Original question", card.prompt && card.case],
     ["Ticket", card.kind === "decision" ? (t.found ? (t.title || t.reference) + (t.title && t.reference ? " · " + t.reference : "") :
       "No ticket found" + (arr(t.searched).length ? ". Checked " + t.searched.join(", ") : "")) : null],
-    ["Other options", arr(card.alternatives).join("; ")],
-    ["Why", card.kind !== "state" ? card.reason : null],
+    ["Why", !["state", "decision"].includes(card.kind) ? card.reason : null],
     ["Migration", card.migration], ["Deletion and undo", card.deletion],
-    ...arr(card.claims).map(claim => ["Claim", claim.text + " · " + claim.status]),
     ["Schema", card.schema && el("pre", { class: "code mono" }, card.schema)],
     ["Source files", sources?.list, sources?.menu],
     ["Review decisions", notes.length && el("div", { class: "history" }, notes.map(f => el("div", {},
@@ -1778,13 +1818,13 @@ function renderConversation(card) {
   const conversation = feedbackFor(card).filter(f => f.action === "question" || isChangeRequest(f));
   const hasQuestions = conversation.some(f => f.action === "question");
   const canAsk = decidable(card) && !S.compose;
-  if (!conversation.length && !(canAsk && card.kind !== "finding" && verdictOf(card))) return null;
+  if (!conversation.length) return null;
   return el("section", { class: "conversation", id: "conversation", "aria-labelledby": "conversation-title" },
     el("div", { class: "conversation-head" },
-      el("h2", { id: "conversation-title" }, conversation.some(isChangeRequest) ? "Conversation" : "Questions"),
-      canAsk && btn(hasQuestions ? "Ask a follow-up" : "Ask a question", startQuestion,
+      el("h2", { id: "conversation-title", tabindex: "-1" }, conversation.some(isChangeRequest) ? "Conversation" : "Questions"),
+      canAsk && card.kind !== "summary" && btn(hasQuestions ? "Ask a follow-up" : "Ask a question", startQuestion,
         { class: "btn", "data-focus": "follow-up" })),
-    !S.compose && conversation.some(f => isWebFollowUp(f) && !f.answer) && agentConnectionPrompt(),
+    card.kind !== "summary" && !S.compose && conversation.some(f => isWebFollowUp(f) && !f.answer) && agentConnectionPrompt(),
     conversation.map(f => {
       const [status, label] = feedbackStatus(f);
       return el("div", { class: "conversation-turn" },
@@ -1800,7 +1840,8 @@ function renderConversation(card) {
 }
 
 const itemsWithNotes = new Map();
-const notesButtonLabel = hasNotes => [icon("notes", 17, 1.65), hasNotes ? "My notes" : "Add note"];
+const notesButtonLabel = hasNotes => [icon("notes", 17, 1.65),
+  el("span", { class: "tool-label" }, hasNotes ? "My notes" : "Add note")];
 
 async function loadItemNotes(item) {
   const res = await fetch(reviewResource("notes?" + new URLSearchParams({ item })));
@@ -1813,6 +1854,7 @@ function showNotePresence(item, hasNotes) {
   const button = $("open-item-notes");
   if (button?.dataset.item === item) {
     button.toggleAttribute("data-has-notes", hasNotes);
+    button.title = hasNotes ? "My notes" : "Add note";
     fill(button, notesButtonLabel(hasNotes));
   }
 }
@@ -1823,7 +1865,7 @@ function itemNotesButton(item) {
     loadItemNotes(item.id).then(result => showNotePresence(item.id, result.notes.length > 0)).catch(() => {});
   }
   return btn(notesButtonLabel(itemsWithNotes.get(item.id)), event => openItemNotes(item, event.currentTarget), {
-    id: "open-item-notes", "data-item": item.id, "data-focus": "item-notes",
+    id: "open-item-notes", title: itemsWithNotes.get(item.id) ? "My notes" : "Add note", "data-item": item.id, "data-focus": "item-notes",
     "data-has-notes": itemsWithNotes.get(item.id),
     "aria-haspopup": "dialog", "aria-controls": "item-notes-dialog"
   });
@@ -1917,86 +1959,250 @@ function renderNoteEditor(dialog, item, data) {
 function renderItem(item) {
   const card = item.sweep ? null : item;
   const finding = card?.kind === "finding";
-  const kindTitle = ITEM_KIND_TITLE[card?.kind];
-  const title = el("h1", {}, item.title);
+  // For a mixed case the two rows label prediction and observation separately.
+  const mixed = finding && card.status === "inferred" && arr(card.claims).some(c => c.example && c.status === "verified");
   const frames = framesFor(item);
-  const shot = finding && frames.find(frame => frame.kind === "shot" && frame.e.status !== "unverified" &&
-    !frame.e.flaky && (frame.before || frame.after));
+  if (S.evidence && !frames.some(frame => frame.key === S.evidence)) S.evidence = null;
+  const list = readingList();
+  const index = list.findIndex(c => c.id === item.id);
+  const kind = item.sweep ? "Additional screenshot" : watchLabels.get(card.watch) || ITEM_KIND_TITLE[card.kind];
   const codeButton = card && itemCodeButton(card);
   const notesButton = !staticReview && itemNotesButton(item);
-  const viewShots = shot && btn([icon("full", 15), "View screenshots"], event => showScreenshots(shot, event.currentTarget),
-    { class: "btn", "aria-haspopup": "dialog", "data-focus": "finding-screenshots" });
-  const head = el("div", { class: "item-head" },
-    card && itemNotes(card).map(([cls, name, text]) => el("p", { class: "note " + cls }, icon(name, 15, 1.8), text)),
-    item.sweep && el("p", { class: "note" }, icon("clock", 15, 1.8), "Visual sweep: Vire captured this page to catch side effects. There is nothing to approve."),
-    el("div", { class: "item-title" }, kindTitle ? el("div", { class: "item-heading" }, el("p", { class: "item-kind" }, kindTitle), title) : title,
-      (codeButton || viewShots || notesButton) && el("div", { class: "item-tools" }, viewShots, codeButton, notesButton)),
-    finding ? renderFindingFacts(card) : card && renderPairText(card));
+  const tools = (codeButton || notesButton) && el("div", { class: "item-tools" },
+    decidable(card) && !S.compose && btn([icon("question", 15), "Ask"], startQuestion,
+      { class: "btn phone-tool", "aria-label": "Ask a question", "data-focus": "phone-ask" }),
+    decidable(card) && !needsDecision(card) && !S.compose && btn([icon("change", 15), "Request a change"], () => startFeedback("change"),
+      { class: "btn phone-tool", "data-focus": "phone-change" }),
+    codeButton, notesButton);
+  const head = el("header", { class: "item-head" },
+    el("div", { class: "item-context" },
+      finding ? el("span", { class: "risk-label" }, icon("flag", 16), "Risk") :
+        kind && el("span", { class: "item-kind" }, kind),
+      finding && !mixed && el("span", {}, cardStatusText(card)),
+      index >= 0 && el("span", {}, "Item " + (index + 1) + " of " + list.length),
+      !finding && card?.role && el("span", {}, card.role)),
+    tools,
+    el("div", { class: "item-story" },
+      card && itemNotes(card).map(([cls, name, text]) => el("p", { class: "note " + cls }, icon(name, 15, 1.8), text)),
+      el("h1", {}, item.title),
+      item.sweep ? el("p", { class: "lead" }, "Vire captured this page to check for side effects.") :
+        finding ? renderRisk(card, frames) : renderChange(card, frames)));
   const parts = [head, card && !staticReview && renderConversation(card)];
   if (frames.length) {
-    S.frame.set(item.id, currentFrame(item, frames).key);
-    parts.push(el("div", { class: "evidence-stack" }, frames.map(frame => renderStage(item, frame))));
+    parts.push(el("div", { class: "evidence-stack" }, frames.map((frame, i) =>
+      renderStage(item, frame, i, frames.length))));
   }
-  else S.frame.delete(item.id);
   parts.push(captureStatusNotice());
   if (card) {
     parts.push(el("div", { class: "details" },
       el("button", { type: "button", class: "disclose", "aria-expanded": String(S.details), "aria-controls": "item-details", "data-focus": "details",
-        onclick: () => toggleDetails(card.id) }, "Details", icon("right", 16, 2)),
+        onclick: () => toggleDetails(card.id) }, "Technical details", icon("right", 16, 2)),
       el("dl", { class: "facts", id: "item-details", hidden: !S.details }, S.details && detailRows(card).flatMap(([label, value, menu]) =>
         [el("dt", { class: menu && "detail-file-label" }, label, menu), el("dd", {}, value)]))));
   }
   return el("div", { class: "stack", style: { gap: "22px" } }, parts);
 }
 
-function renderFindingFacts(card) {
-  const [status, description] = {
-    verified: ["Verified", "Observed in captured evidence"],
-    inferred: ["Inferred", "Based on the code changes"],
-    unverified: ["Unverified", "The author reported this"]
-  }[card.status] || ["Unverified", "No evidence status recorded"];
-  return el("div", { class: "finding-facts" },
-    el("p", { class: "finding-evidence" }, el("strong", {}, status), description),
-    el("dl", {}, [
-      ["scenario", "Scenario", card.scenario],
-      ["expected", "Expected result", card.expected],
-      ["failure", status === "Verified" ? "Observed failure" : "Likely failure", card.failure]
-    ].map(([kind, label, value]) => el("div", { class: kind }, el("dt", {}, label), el("dd", {}, value)))));
+function renderChange(card, frames) {
+  const impact = !card.before && !card.after && card.impact !== card.title && card.impact;
+  const pair = renderPairText(card);
+  const explanation = !pair && (card.reason || arr(card.claims).find(c => !c.example && !c.effect)?.text);
+  const example = arr(card.claims).find(c => c.example);
+  return [
+    impact && el("p", { class: "item-impact" }, impact),
+    pair || (explanation && explanation !== impact && el("p", { class: "item-explanation" }, explanation)),
+    secondaryEffects(card),
+    example && el("p", { class: "claim-limit" }, el("strong", {}, exampleLabel(example)), " ", example.text),
+    card.prompt && el("p", { class: "decision-prompt" }, card.prompt),
+    renderBasis(card, [card.title, card.before, card.after, card.impact, explanation, example?.text]),
+    card.example && quickTable(card.example),
+    itemExplanation(card, frames, explanation)
+  ];
 }
 
-function renderStage(item, f) {
+// Keep the consequence in the story even with its explanation closed.
+function secondaryEffects(card) {
+  const effects = arr(card.claims).filter(c => c.effect);
+  if (!effects.length) return null;
+  // The item already names the basis when all claims agree. Qualify effects
+  // individually if their evidence differs or a test limitation takes its place.
+  const mixed = arr(card.claims).some(c => c.status !== card.status);
+  const hasGap = arr(review.checks).some(q => q.card === card.id && q.gap);
+  const line = c => [(mixed || (hasGap && c.status !== "verified")) && el("strong", {}, statusText(c.status), " "), c.effect];
+  return el("dl", { class: "item-pair before-after secondary-effects" },
+    el("div", {}, el("dt", {}, "Also"), el("dd", {}, effects.length === 1 ? line(effects[0]) :
+      el("ul", {}, effects.map(c => el("li", {}, line(c)))))));
+}
+
+function itemExplanation(card, frames, lead) {
+  const expanded = expandedItem(card.id);
+  const risk = card.kind === "finding";
+  const claims = arr(card.claims);
+  const example = claims.find(c => c.example);
+  const checks = arr(review.checks).filter(q => q.card === card.id && q.gap);
+  // Keep one copy of the example, the visible limit and any result already
+  // shown beside a comparison. Older reports can use their supporting claims.
+  const visible = new Set([lead, card.title, card.before, card.after, card.scenario, card.failure,
+    card.existing, card.stored, card.prompt, card.choice, example?.text, checks[0]?.gap]);
+  if (!risk) visible.add(card.impact);
+  if (!card.prompt) visible.add(card.expected);
+  if (!checks.length) visible.add(uncertainClaim(card)?.text);
+  for (const frame of frames) {
+    if (frame.result && !frame.result.effect) visible.add(frame.result.text);
+  }
+  const rows = [];
+  function add(label, text) {
+    if (!text || visible.has(text)) return;
+    visible.add(text);
+    const last = rows.at(-1);
+    if (last?.label === label) last.lines.push(text);
+    else rows.push({ label, lines: [text] });
+  }
+  add("How it works", card.explanation);
+  if (risk) {
+    if (card.prompt) add("Expected", card.expected);
+    add("Context", card.impact);
+  }
+  for (const c of claims) {
+    if (c.effect) add(statusText(c.status), c.text);
+  }
+  if (card.kind === "data") {
+    add("Migration", card.migration);
+    add("Deletion and undo", card.deletion);
+  }
+  if (card.kind !== "state" && card.kind !== "decision") add("Why", card.reason);
+  for (const c of claims) {
+    if (!c.effect && !c.example) add(statusText(c.status), c.text);
+  }
+  for (const q of checks) {
+    add("Not tested", q.gap);
+    add("What was tried", q.attempt);
+  }
+  const table = risk && example && card.example;
+  if (!rows.length && !table) return null;
+  return el("div", { class: "item-depth" },
+    btn([icon(expanded ? "down" : "right", 16, 2), expanded ? "Hide item details" : "Explain this item"],
+      () => toggleExplanation(card.id), { class: "depth-toggle", "data-focus": "item-depth",
+        "aria-expanded": String(expanded), "aria-controls": "item-explanation" }),
+    el("div", { id: "item-explanation", hidden: !expanded },
+      expanded && rows.length && el("dl", { class: "item-pair explanation-rows" }, rows.map(({ label, lines }) =>
+        el("div", {}, el("dt", {}, label), el("dd", {}, lines.length === 1 ? lines[0] :
+          el("ul", {}, lines.map(text => el("li", {}, text))))))),
+      expanded && table && quickTable(table)));
+}
+
+function uncertainClaim(card) {
+  const claims = arr(card.claims).filter(c => !c.example && !c.effect);
+  return claims.find(c => c.status === "unverified") ||
+    (card.status === "verified" && claims.find(c => c.status === "inferred"));
+}
+
+function renderBasis(card, visible) {
+  // A captured screen may support one part of the story without proving the
+  // outcome. Surface the most uncertain claim and keep all sources in Details.
+  const checks = arr(review.checks).filter(q => q.card === card.id && q.gap && !visible.includes(q.gap));
+  if (checks.length) {
+    const first = checks[0];
+    const remaining = new Set(checks.map(q => q.gap)).size - 1;
+    const observed = arr(review.scenarios).some(s => s.id === first.scenario && s.beforeUnavailable) &&
+      evidenceFor(card).some(e => e.scenario === first.scenario && e.status === "verified" && !e.flaky && arr(e.shots).some(s => s.after));
+    return el("p", { class: "claim-limit" }, el("strong", {}, observed ? "Screenshot comparison unavailable" : "Not tested"), " ", first.gap,
+      remaining > 0 && !expandedItem(card.id) && " (+" + remaining + " in item details)");
+  }
+  const limit = uncertainClaim(card);
+  if (limit && !visible.includes(limit.text)) {
+    return el("p", { class: "claim-limit" }, el("strong", {}, statusText(limit.status)), " ", limit.text);
+  }
+  if (card.kind === "finding" || (card.status === "verified" && arr(card.claims).some(c => c.example && c.status === "verified"))) return null;
+  return el("p", { class: "item-basis" }, cardStatusText(card));
+}
+
+function exampleLabel(claim) {
+  return claim.status === "verified" ? "Tested example" :
+    arr(claim.evidence).length ? "Example to recheck" : "Illustrative example";
+}
+
+function renderRisk(card, frames) {
+  const tested = card.status === "verified" && (arr(card.claims).some(c => c.answers && c.status === "verified") ||
+    arr(card.claims).every(c => c.status === "verified"));
+  const rows = [["When", card.scenario], [tested ? "What happened" : "Possible impact", card.failure], [!card.prompt && "Expected", card.expected]]
+    .filter(([label, text]) => label && text && text !== card.title);
+  const example = arr(card.claims).find(c => c.example);
+  // An illustrative case explains the risk. A test may only establish part of it.
+  const result = frames.find(f => f.inline)?.result;
+  if (example) rows.push([exampleLabel(example), example.text]);
+  if (result) rows.push(["Test result", result.text]);
+  return [
+    el("dl", { class: "finding-facts item-pair" },
+      rows.map(([name, text]) => el("div", {}, el("dt", {}, name), el("dd", {}, text)))),
+    !example && card.example && quickTable(card.example),
+    secondaryEffects(card),
+    renderBasis(card, [card.title, card.scenario, card.failure, example?.text, result?.text]),
+    card.prompt && el("p", { class: "decision-prompt" }, card.prompt),
+    itemExplanation(card, frames)
+  ];
+}
+
+// Only the last inspected comparison is linked in the URL. Other comparisons
+// keep their own controls while the reviewer works through this item.
+function renderStage(item, f, index, total) {
   const id = evidenceElementId(f.key);
   const titleId = id + "-title";
   const isShot = f.kind === "shot" && Boolean(f.before || f.after);
   const isText = f.kind === "text";
-  const fullText = S.fullText.has(f.key);
+  const step = isShot && arr(review.journeys).flatMap(j => arr(j.steps)).find(s =>
+    s.note && arr(s.shots).includes(f.e.scenario + "#" + f.n) && arr(s.cards).includes(item.id));
+  const comparison = S.comparisons.get(f.key) || { mode: "pair", swipe: 50 };
+  const setMode = mode => {
+    S.evidence = f.key;
+    S.comparisons.set(f.key, { ...comparison, mode });
+    const focus = document.activeElement?.dataset.focus;
+    const updated = renderStage(item, f, index, total);
+    $(id).replaceWith(updated);
+    if (focus) updated.querySelector('[data-focus="' + CSS.escape(focus) + '"]')?.focus({ preventScroll: true });
+    writeReviewLocation();
+  };
+  const fullText = comparison.mode === "full";
+  const folded = f.compact && !fullText && comparison.mode !== "changes";
   const paired = isShot && Boolean(f.before && f.after);
-  const modes = [["pair", "Side by side"], ["swipe", "Swipe"], ...(f.highlight ? [["diff", "Pixel diff"]] : [])];
-  const mode = !S.marking && S.frame.get(item.id) === f.key && paired && modes.some(([key]) => key === S.mode) ? S.mode : "pair";
-  const head = el("div", { class: "stage-head" },
-    el("div", { class: "frame-heading" }, el("div", { class: "frame-title" },
-      el("h2", { id: titleId }, f.title),
-      paired && f.changedPixels === 0 && el("span", { class: "muted" }, "No change"),
+  const modes = [["pair", [el("span", { class: "wide-pair" }, "Side by side"), el("span", { class: "stacked-pair" }, "Both")]], ["swipe", "Swipe"], ...(f.highlight ? [["diff", "Pixel diff"]] : [])];
+  const mode = !S.marking && paired && modes.some(([key]) => key === comparison.mode) ? comparison.mode : "pair";
+  const summary = f.result && !f.inline && !f.result.example && !f.result.effect && f.result.text;
+  const related = isShot && item.kind === "finding" && item.status !== "verified";
+  const control = isText && f.result && !f.result.answers && arr(review.checks).some(q => q.card === item.id);
+  const kind = related ? "Related screen" : control ? "Supporting test" : summary ? "Test result" : "Evidence";
+  const count = total > 1 ? "Evidence " + (index + 1) + " of " + total : "";
+  const position = count && kind !== "Evidence" ? count + " · " + kind : count || kind;
+  const outputLabel = folded ? "View full output" : "Hide output";
+  const head = el("div", { class: "stage-head" + (folded && f.result && !summary ? " output-link" : "") },
+    folded && f.result ? el("div", { class: "frame-heading" },
+      el("h2", { class: "evidence-position", id: titleId }, !summary && f.title ? position + " · " + f.title : position),
+      summary && el("p", { class: "test-result" }, summary)) :
+    el("div", { class: "frame-heading" }, el("div", { class: "evidence-position" }, position),
+      el("div", { class: "frame-title" }, el("h2", { id: titleId }, f.title),
+      paired && f.changedPixels === 0 && el("span", { class: "muted" }, "Identical screenshots"),
       isText && f.label && el("span", { class: "muted" }, f.label)),
     f.context && el("p", { class: "capture-context" }, f.context)),
     el("div", { class: "grow" }),
-    isText && el("div", { class: "tabs", role: "group", "aria-label": "Text comparison" },
+    isText && !folded && el("div", { class: "tabs", role: "group", "aria-label": "Text comparison" },
       [["Changes", false], ["Full text", true]].map(([label, full]) => btn(label, () => {
-        if (full === fullText) return;
-        if (full) S.fullText.add(f.key); else S.fullText.delete(f.key);
-        render();
+        if (full !== fullText) setMode(full ? "full" : "changes");
       }, { class: "seg", "aria-pressed": String(full === fullText), "data-focus": "text-mode:" + f.key + ":" + full }))),
-    paired && el("div", { class: "tabs", role: "group", "aria-label": "How to compare" },
+    f.compact && btn([icon(folded ? "right" : "down", 15), outputLabel],
+      () => setMode(folded ? "full" : "pair"),
+      { class: "btn", "aria-expanded": String(!folded), "aria-label": outputLabel + " for " + f.title, "data-focus": "output:" + f.key }),
+    paired && !S.marking && el("div", { class: "tabs", role: "group", "aria-label": "Compare " + f.title },
       modes.map(([key, label]) => el("button", { type: "button", class: "seg",
         "aria-pressed": String(mode === key), "data-focus": "mode:" + f.key + ":" + key,
-        onclick: () => { S.frame.set(item.id, f.key); S.mode = key; S.marking = false; render(); } }, label))),
+        onclick: () => setMode(key) }, label))),
     isShot && !S.marking && btn([icon("full", 15), "Enlarge"], event => showScreenshots(f, event.currentTarget, mode),
       { class: "btn", "aria-haspopup": "dialog", "data-focus": "stage-preview:" + f.key }));
   let body;
-  if (isText) body = fullText ? fullTextEvidence(f) : textEvidenceDiff(f);
-  else if (!isShot) body = el("div", { class: "shot missing problem-text" }, f.e?.problem || "Vire has not captured this yet.");
-  else if (mode === "swipe") body = swipeView(f, S.swipe, {
-    onInput: value => { S.swipe = value; }, onChange: () => writeReviewLocation()
+  if (isText) body = !folded && (fullText ? fullTextEvidence(f) : textEvidenceDiff(f));
+  else if (!isShot) body = el("p", { class: "note" }, icon("clock", 16), f.e?.problem || "Evidence hasn’t been captured yet.");
+  else if (mode === "swipe") body = swipeView(f, comparison.swipe, {
+    onInput: value => { comparison.swipe = value; },
+    onChange: () => { S.evidence = f.key; writeReviewLocation(); }
   });
   else if (mode === "diff") body = pixelDiffView(f, { expandable: true });
   else body = pairView(f);
@@ -2004,7 +2210,10 @@ function renderStage(item, f) {
     f.e?.problem && (isShot || isText) && el("p", { class: "stage-note warn" }, f.e.problem),
     f.e && f.e.flaky && el("p", { class: "stage-note warn" }, "Captures of this differed between runs, so treat it as unsure.")
   ];
-  return el("section", { id, class: "stage", "aria-labelledby": titleId }, head, el("div", { class: "stage-in" }, body, notes));
+  return el("section", { id, class: "stage", tabindex: "-1", "aria-labelledby": titleId }, head,
+    !folded && summary && el("p", { class: "test-result" }, summary),
+    step && el("p", { class: "step-explanation" }, step.note),
+    (body || notes.some(Boolean)) && el("div", { class: "stage-in" }, body, notes));
 }
 
 function fullTextEvidence({ before, after }) {
@@ -2153,14 +2362,14 @@ function screenshotButton(frame, view, attrs, ...children) {
 }
 function showScreenshots(frame, trigger, initialView = "pair") {
   const dialog = $("screenshot-dialog");
-  const sides = [["before", "Before", "ArrowLeft"], ["after", frame.new ? "New screen" : "After", "ArrowRight"]].filter(([key]) => frame[key]);
+  const sides = [["before", "Before", "ArrowLeft"], ["after", afterCaption(frame), "ArrowRight"]].filter(([key]) => frame[key]);
   const paired = sides.length === 2;
   const views = [...sides];
   if (paired) views.push(["pair", "Compare"], ["swipe", "Swipe"]);
   if (frame.highlight) views.push(["diff", "Pixel diff"]);
   const images = el("div", { class: "screenshot-images" }, sides.map(([key, label]) =>
     el("figure", { "data-side": key }, el("figcaption", {}, label), el("img", { src: reviewResource(frame[key]), alt: label + ": " + frame.title }))));
-  const swipe = paired && swipeView(frame, S.swipe);
+  const swipe = paired && swipeView(frame, S.comparisons.get(frame.key)?.swipe ?? 50);
   const pixels = frame.highlight && pixelDiffView(frame);
   let currentView;
   const controls = views.length > 1 ? el("div", { class: "tabs", role: "group", "aria-label": "Screenshot view" },
@@ -2205,8 +2414,11 @@ function showScreenshots(frame, trigger, initialView = "pair") {
   dialog.showModal();
   if (paired) dialog.addEventListener("keydown", switchWithArrow);
 }
+function afterCaption(frame) {
+  return frame.partial ? "Updated version only" : frame.new ? "New screen" : "After";
+}
 function pairView(f) {
-  const afterLabel = f.new ? "New screen" : "After";
+  const afterLabel = afterCaption(f);
   const shotClass = "shot" + (f.cropped ? " cropped-shot" : "");
   const open = side => screenshotButton(f, "pair", {
     class: shotClass + " shot-button", "aria-label": "Open " + side + " screenshot", "data-focus": "frame-preview:" + f.key + ":" + side
@@ -2241,7 +2453,8 @@ function markable(container, frame) {
     start = null;
     if (b.width > 0.015 && b.height > 0.015) {
       S.box = { ...b, key: frame.key, image: frame.after };
-      S.frame.set(S.view, frame.key);
+      S.evidence = frame.key;
+      S.comparisons.delete(frame.key);
       S.marking = false;
       render();
     } else paint(S.box && S.box.key === frame.key ? S.box : null);
@@ -2284,14 +2497,14 @@ function swipeView(f, position, { onInput, onChange } = {}) {
 
 /* ---------- Dock ---------- */
 
-function currentFrame(item, frames = framesFor(item)) {
-  return frames.find(frame => frame.key === S.frame.get(item.id)) || frames[0];
-}
 async function decide(card, kind, text) {
   if (S.sending) return;
   const body = { card: card.id, revision: card.revision, action: ACTION[kind], text: text || "" };
-  const frame = currentFrame(card);
-  if (kind !== "approve" && kind !== "accept-risk" && S.box && frame && S.box.key === frame.key) {
+  if (kind !== "approve" && kind !== "accept-risk" && S.box) {
+    if (!framesFor(card).some(f => f.key === S.box.key && f.after === S.box.image)) {
+      toast("This screenshot changed. Clear the marked area and mark it again.", { problem: true });
+      return;
+    }
     body.image = S.box.image;
     body.box = { x: S.box.x, y: S.box.y, width: S.box.width, height: S.box.height };
   }
@@ -2304,56 +2517,49 @@ async function decide(card, kind, text) {
   } finally { S.sending = false; }
   try {
     S.reopen.delete(card.id);
-    const isCurrent = S.view === card.id;
+    const isCurrent = S.view === card.id || S.view === "summary" && card.id === "@review";
     if (isCurrent) Object.assign(S, { compose: null, draft: "", marking: false, box: null });
     await refresh();
-    if (!isCurrent || S.view !== card.id) return;
+    if (!isCurrent || S.view !== card.id && !(S.view === "summary" && card.id === "@review")) return;
     if (kind === "question") {
       $("conversation")?.scrollIntoView({ block: "nearest" });
       return;
     }
-    const next = nextUndecided(card.id);
-    if (next) go(next);
-    else render();
+    if (needsDecision(card)) {
+      go(nextItem(card.id));
+      toast(WORD[kind]);
+    } else render();
   } catch (error) { render(); toast("Feedback saved. Refresh the review to see it.", { problem: true }); }
+}
+
+function hideDock() {
+  const dock = $("dock");
+  dock.hidden = true;
+  dock.replaceChildren();
 }
 
 function renderDock(item) {
   const dock = $("dock");
-  if (S.changes) {
-    dock.hidden = true;
-    return;
-  }
-  const { total, done, started } = progress();
-  const allDone = total > 0 && done === total;
+  const allDone = !pendingDecisions().length;
   const finish = !staticReview && review.reviewedRound !== review.round;
   let row;
-  if (!item) {
-    if (hasQuickReview() && (pendingFindings().length || staticReview && todoCards().some(card => card.kind === "finding"))) {
-      dock.hidden = true;
-      return;
-    }
-    const firstId = nextUndecided(null) || (staticReview && todoCards()[0]?.id);
-    row = el("div", { class: "dock-row" },
-      firstId ? btn([started ? "Continue review" : "Start review", icon("arrow", 16)], () => go(firstId),
-        { class: "btn big light", "data-focus": "start" })
-        : finish && btn("Finish round", finishRound, { class: "btn big yellow" }),
-      el("span", { class: "dock-text" }, total - done ? (total - done) + (total - done === 1 ? " change" : " changes") + " to review" :
-        total ? "You reviewed every change." : "Nothing new to review."));
-  } else if (!decidable(item.sweep ? null : item)) {
+  if (!item && S.compose) item = reviewThread();
+  if (!item) return hideDock();
+  const next = nextItem(item.id);
+  const forward = [next === "summary" ? "Summary" : "Next item", icon("right", 15)];
+  if (!decidable(item.sweep ? null : item)) {
     row = el("div", { class: "dock-row" },
       el("span", { class: "dock-text fill" }, staticReview ? "This is a shared copy, so feedback is off." :
         item.sweep ? "Nothing to approve here." : "You can't respond to this change right now."),
-      btn(["Next", icon("right", 15)], () => go(nextItem(item.id)), { "data-focus": "next-item" }));
+      btn(forward, () => go(next), { "data-focus": "next-item" }));
   } else if (S.compose) {
     const question = S.compose === "question";
     const fix = S.compose === "request-fix";
     const connection = agentConnectionPrompt({ composing: true });
     const color = question ? "var(--question)" : "var(--change)";
     const fillColor = question ? TONE.question : TONE.change;
-    const frame = currentFrame(item);
     const canMark = framesFor(item).some(frame => frame.kind === "shot" && frame.after);
-    const marked = S.box && frame && S.box.key === frame.key;
+    const marked = Boolean(S.box);
     const note = el("textarea", { id: "note", rows: 2, maxlength: 8000, "aria-describedby": connection ? null : "feedback-delivery",
       placeholder: question ? "What do you want to know?" : "What should change?" });
     note.value = S.draft;
@@ -2364,11 +2570,10 @@ function renderDock(item) {
       el("label", { for: "note", style: { color } }, question ? "Ask a question" : fix ? "Request fix" : "Request a change"),
       connection || el("p", { id: "feedback-delivery", class: "dock-text" }, feedbackDeliveryHint()), note,
       el("div", { class: "dock-row" },
-        canMark && btn([svg("svg", { width: 15, height: 15, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", "stroke-width": 1.7, "aria-hidden": "true" },
+        (canMark || marked) && btn([svg("svg", { width: 15, height: 15, viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", "stroke-width": 1.7, "aria-hidden": "true" },
           svg("rect", { x: 3, y: 3, width: 14, height: 14, rx: 2, "stroke-dasharray": "3 2.6" })),
         S.marking ? "Drag on a screenshot" : marked ? "Clear the marked area" : "Mark an area"], () => {
           if (marked) S.box = null; else S.marking = !S.marking;
-          S.mode = "pair";
           render();
         }, { "aria-pressed": String(S.marking), "data-focus": "mark", style: S.marking || marked ? { borderColor: "var(--question)", color: "var(--question)" } : {} }),
         el("div", { class: "grow" }),
@@ -2376,34 +2581,37 @@ function renderDock(item) {
         send));
   } else {
     const finding = item.kind === "finding";
-    const ask = () => btn([icon("question", 16, 2, { stroke: "var(--question)" }), "Ask a question"], startQuestion, { class: "btn big", "data-focus": "ask" });
-    const hasConversation = finding && feedbackFor(item).some(f => f.action === "question" || isChangeRequest(f));
+    const ask = () => btn([icon("question", 16, 2, { stroke: "var(--question)" }), "Ask a question"], startQuestion, { class: "btn big plain desktop-tool", "data-focus": "ask" });
+    const hasConversation = feedbackFor(item).some(f => f.action === "question" || isChangeRequest(f));
     const v = reviewDecision(item);
-    if (v) {
-      const [status, label] = isWebFollowUp(v.f) ? feedbackStatus(v.f) : ["", v.f.text ? "“" + v.f.text + "”" : "Saved."];
+    if (needsDecision(item) && v) {
+      const [status, label] = isWebFollowUp(v.f) ? feedbackStatus(v.f) : ["", ""];
       row = el("div", { class: "dock-row" },
         el("span", { class: "verdict" }, el("span", { class: "verdict-dot", "aria-hidden": "true", style: { background: TONE[v.kind] } }, icon(verdictIcon(v.kind), 12, 2.6)), WORD[v.kind]),
-        el("span", { class: "dock-text fill " + status }, label),
-        finding && !hasConversation && ask(),
-        btn("Change my call", () => { S.reopen.add(item.id); render(); }, { class: "btn plain", "data-focus": "undo" }),
-        allDone && finish ? btn("Finish round", finishRound, { class: "btn yellow" })
-          : btn(["Next", icon("right", 15)], () => go(nextItem(item.id)), { "data-focus": "next-item" }));
+        el("span", { class: "grow dock-text " + status }, label && el("span", { class: "desktop-tool" }, label)),
+        !hasConversation && ask(),
+        btn("Edit", () => { S.reopen.add(item.id); render(); }, { class: "btn plain", "aria-label": "Edit decision", "data-focus": "undo" }),
+        allDone && finish && next === "summary" ? btn("Finish round", finishRound, { class: "btn yellow" })
+          : btn(forward, () => go(next), { "data-focus": "next-item" }));
     } else if (finding) {
       row = el("div", { class: "dock-row" },
         btn([icon("change", 16, 2), "Request fix"], () => startFeedback("request-fix", item.expected.slice(0, 8000)),
-          { class: "btn big light", "data-focus": "request-fix" }),
+          { class: "btn big strong", "data-focus": "request-fix" }),
         btn([icon("flag", 16, 2), "Accept risk"], () => decide(item, "accept-risk"),
           { class: "btn big", "data-focus": "accept-risk" }),
         !hasConversation && ask(),
         el("div", { class: "grow" }),
-        btn(["Skip", icon("right", 15)], () => go(nextItem(item.id)), { class: "btn big plain", "data-focus": "skip" }));
+        btn("Decide later", () => go(next), { class: "btn big plain defer", "data-focus": "skip" }));
     } else {
-      row = el("div", { class: "dock-row" },
-        btn([icon("approve", 16, 2.4), "Approve"], () => decide(item, "approve"), { class: "btn big light", "data-focus": "approve" }),
-        ask(),
-        btn([icon("change", 16, 2, { stroke: "var(--change)" }), "Request a change"], () => startFeedback("change"), { class: "btn big", "data-focus": "change" }),
+      row = el("div", { class: "dock-row" + (needsDecision(item) ? " choice-dock" : " info-dock") },
+        reviewMark(item, "dock"),
+        needsDecision(item) && btn([icon("approve", 16, 2.4), el("span", {}, "Approve", el("span", { class: "wide-action" }, " choice"))], () => decide(item, "approve"), { class: "btn big strong", "data-focus": "approve", "aria-label": "Approve choice" }),
+        !needsDecision(item) && ask(),
+        btn([icon("change", 16, 2, { stroke: "var(--change)" }), "Request a change"], () => startFeedback("change"), { class: "btn big" + (needsDecision(item) ? "" : " plain desktop-tool"), "data-focus": "change" }),
+        needsDecision(item) && ask(),
         el("div", { class: "grow" }),
-        btn(["Skip", icon("right", 15)], () => go(nextItem(item.id)), { class: "btn big plain", "data-focus": "skip" }));
+        btn(needsDecision(item) ? "Decide later" : forward,
+          () => go(next), { class: "btn big " + (needsDecision(item) ? "plain defer" : "yellow"), "data-focus": "skip" }));
     }
   }
   dock.hidden = false;
@@ -2443,12 +2651,13 @@ if (!staticReview) {
   if (reviewsHome) brand.setAttribute("aria-current", "page");
 }
 if (!reviewsHome) {
-  readReviewLocation();
+  readReviewLocation(true);
   window.addEventListener("popstate", () => {
     const wasCodePage = Boolean(S.code);
     const evidence = new URLSearchParams(location.search).get("evidence");
     readReviewLocation();
     render();
+    revealActiveRailRow();
     const restoredURL = location.href;
     // Let the browser finish restoring its scroll position before revealing the URL's target.
     requestAnimationFrame(() => {

@@ -4,6 +4,12 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "checks": {
+      "description": "Full checklist for this comparison. Replace together. Omit to retain it on incremental edits.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/OutcomeCheck" }
+    },
+    "finalPass": { "$ref": "#/$defs/FinalPass" },
     "visualStates": {
       "type": "array",
       "items": { "$ref": "#/$defs/VisualState" }
@@ -38,6 +44,15 @@
     "reviewedRound": {
       "type": "integer"
     },
+    "startedRound": {
+      "type": "integer",
+      "description": "Most recent round with saved reviewer activity."
+    },
+    "reviewedItems": {
+      "type": "object",
+      "description": "Informational item IDs and revisions the reviewer has marked as reviewed.",
+      "additionalProperties": { "type": "integer", "minimum": 1 }
+    },
     "fileViews": {
       "type": "object",
       "additionalProperties": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
@@ -59,7 +74,8 @@
       "$ref": "#/$defs/Ticket"
     },
     "summary": {
-      "type": "string"
+      "type": "string",
+      "description": "Explain the intended change in one or two short sentences. Name the concrete action and any necessary condition. Record possible failures as findings."
     },
     "summaryStatus": {
       "type": "string",
@@ -180,6 +196,30 @@
     "allCapture"
   ],
   "$defs": {
+    "OutcomeCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "card": { "type": "string", "description": "Active item ID." },
+        "question": { "type": "string", "description": "Which observable result would prove the changed behavior under its actual condition?" },
+        "scenario": { "type": "string", "description": "Direct scenario ID also listed on the card." },
+        "gap": { "type": "string", "description": "What remains untested. Put the most consequential gap first on each item." },
+        "attempt": { "type": "string", "description": "What you tried and what prevented a direct check. Required for an untested main outcome, the first check on the first item with checks." },
+        "newState": { "type": "string", "description": "For head-only evidence, explain why there was no comparable action on the base." }
+      },
+      "required": ["id", "card", "question"],
+      "anyOf": [{"required": ["scenario"]}, {"required": ["gap"]}]
+    },
+    "FinalPass": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "revision": { "type": "string", "description": "quality.revision from vire check for the exact report independently read after capture." },
+        "unavailable": { "type": "string", "description": "Use only if an independent pass could not run. Explain the limitation." }
+      },
+      "required": ["revision"]
+    },
     "VisualState": {
       "type": "object",
       "additionalProperties": false,
@@ -233,6 +273,20 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "rechecks": {
+          "type": "array",
+          "description": "Explain what happened to a removed concern this round. Only mark verified with current evidence.",
+          "items": {
+            "type": "object", "additionalProperties": false,
+            "required": ["card", "text", "status"],
+            "properties": {
+              "card": { "type": "string" },
+              "text": { "type": "string", "minLength": 1 },
+              "status": { "enum": ["verified", "inferred", "unverified"] },
+              "evidence": { "type": "array", "items": { "type": "string" } }
+            }
+          }
+        },
         "verified": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
@@ -322,6 +376,26 @@
         "key": {
           "type": "string"
         },
+        "explanation": {
+          "type": "string",
+          "description": "Optional extra explanation for Detailed and individual expansion. Explain why or how a rule works in plain language. Keep material consequences, risks and uncertainty visible in Concise."
+        },
+        "impact": {
+          "type": "string",
+          "description": "Optional, distinct consequence. For a finding, this is supporting context. Put the trigger in scenario and the harm in failure."
+        },
+        "watch": {
+          "enum": ["access", "existing", "removed", "side-effect", "choice", "uncertain"],
+          "description": "Highlight an easy-to-miss exception or side effect. Use only when it matters."
+        },
+        "prompt": {
+          "type": "string",
+          "description": "A short question naming the action or product choice the reviewer must decide."
+        },
+        "example": {
+          "$ref": "#/$defs/ReviewGroup/properties/table",
+          "description": "A compact comparison table. With a separate example claim, this table provides optional supporting detail."
+        },
         "title": {
           "type": "string"
         },
@@ -362,6 +436,7 @@
         },
         "claims": {
           "type": "array",
+          "description": "For each shared output, link a short, item-specific test result to that capture alone. Keep untested consequences separate. Use example on at most one claim.",
           "items": {
             "$ref": "#/$defs/Claim"
           }
@@ -435,6 +510,7 @@
           }
         },
         "priority": {
+          "description": "Position in the review across all item kinds. Use 1 for the first item and a unique consecutive number for each following item.",
           "type": "integer"
         },
         "fingerprint": {
@@ -478,6 +554,16 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "effect": {
+          "type": "string",
+          "minLength": 1,
+          "description": "For a secondary effect, one short sentence visible in both reading modes. Use text for its conditions and a specific example. Status and evidence apply to both. Keep separate from example:true."
+        },
+        "answers": { "type": "string", "description": "ID of the planned check directly answered by this result. Omit on supporting facts or controls." },
+        "example": {
+          "type": "boolean",
+          "description": "Show one concrete example alongside the explanation. Mark verified only for this exact observed case and link current evidence IDs. Otherwise use inferred or unverified."
+        },
         "text": {
           "type": "string"
         },
@@ -759,6 +845,11 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "card": { "type": "string", "description": "Matching item ID. Defaults to the finding key." },
+        "concern": { "type": "string", "description": "Material exception, consequence or concern from the independent pass." },
+        "check": { "type": "string", "description": "Planned check ID for a test proposed by the independent reader." },
+        "screen": { "type": "boolean", "description": "The independent reader identified a changed screen outcome. Include its visual state even when the UI source is unchanged." },
+        "dismissed": { "type": "string", "description": "Specific reason this outcome is already covered elsewhere or does not apply. Use instead of card and check." },
         "key": {
           "type": "string"
         },
@@ -866,6 +957,7 @@
           "minLength": 1
         },
         "note": {
+          "description": "What was different before and what happens here now, in one plain sentence.",
           "type": "string"
         },
         "shots": {
@@ -1036,6 +1128,11 @@
         "writes": {
           "type": "boolean"
         },
+        "beforeUnavailable": {
+          "type": "string",
+          "minLength": 1,
+          "description": "For an existing isolated web task that cannot be tested on the original revision, explain why. Run only the updated revision. This is supporting evidence, leaves the original screen missing and requires a gap on the comparison. Omit afterOnly."
+        },
         "afterOnly": {
           "type": "boolean",
           "description": "Capture only the head version. Use for a web scenario whose states did not exist on the base version."
@@ -1095,6 +1192,12 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "description": "Only for action fixture in an isolated web scenario with writes:true. Run an executable and its arguments against the scenario's disposable data while keeping the browser open. Both sides run identical arguments. A nonzero exit fails the step."
+        },
         "action": {
           "type": "string"
         },

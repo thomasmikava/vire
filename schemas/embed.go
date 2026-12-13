@@ -11,7 +11,7 @@ import (
 var files embed.FS
 
 var captureSetupFields = []string{
-	"captureImage", "checkout", "start", "stop", "prepare", "ready", "port",
+	"captureImage", "checkout", "cacheBuild", "start", "stop", "prepare", "ready", "port",
 	"roles", "viewports", "locales", "webFonts", "masks", "redact", "clock",
 }
 

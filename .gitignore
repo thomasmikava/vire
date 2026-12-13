@@ -1,5 +1,6 @@
 /bin/
 /.proof/
+/.content-factory/
 .DS_Store
 .vire/reviews/
 .vire/config.local.json

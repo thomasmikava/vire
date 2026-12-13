@@ -290,6 +290,8 @@ func hasScreenshotFile(s store, name string) bool {
 	return err == nil && info.Mode().IsRegular() && info.Size() > 0
 }
 
+const missingOriginalScreen = "Only the updated version was captured. A comparison still needs the original screen."
+
 func screenshotProblem(s store, r Review, requirement screenshotRequirement, web, afterOnly, configChanged bool) string {
 	if !web {
 		if requirement.Path != "" {
@@ -315,7 +317,10 @@ func screenshotProblem(s store, r Review, requirement screenshotRequirement, web
 		return "The review or capture setup changed. Capture this state again."
 	}
 	if e.Flaky {
-		return "The screenshots changed between attempts. Retry after making the test state repeatable."
+		if e.Problem != "" {
+			return e.Problem
+		}
+		return "The two capture attempts disagreed. Check both attempts and retry."
 	}
 	if e.Status != "verified" {
 		if e.Problem != "" {
@@ -325,6 +330,13 @@ func screenshotProblem(s store, r Review, requirement screenshotRequirement, web
 	}
 	if slices.Contains(r.CaptureDirty, requirement.Scenario) {
 		return "The scenario or its changes have been updated. Capture this state again."
+	}
+	if partialScreen(r, requirement.Scenario) {
+		index := max(requirement.Frame, 1) - 1
+		if index < len(e.Shots) && hasScreenshotFile(s, e.Shots[index].After) {
+			return missingOriginalScreen
+		}
+		return "The screenshot of the updated version is missing."
 	}
 	complete := func(shot Shot) bool {
 		return hasScreenshotFile(s, shot.After) && (afterOnly && shot.New || !afterOnly && hasScreenshotFile(s, shot.Before))
@@ -376,7 +388,7 @@ func (h reviewHub) captureReadiness(s store, r Review, c Config, configHash stri
 	var missing []screenshotRequirement
 	for _, entry := range requirements {
 		if reason := screenshotProblem(s, r, entry, web[entry.Scenario], afterOnly[entry.Scenario], configChanged); reason != "" {
-			missingScenario = missingScenario || !web[entry.Scenario]
+			missingScenario = missingScenario || !web[entry.Scenario] || reason == missingOriginalScreen
 			missing = append(missing, entry)
 			result.Missing = append(result.Missing, CaptureIssue{entry.ID, entry.Title, entry.Path, entry.Card, entry.Scenario, reason})
 		}

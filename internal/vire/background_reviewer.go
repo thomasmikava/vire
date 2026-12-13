@@ -174,7 +174,7 @@ func (r backgroundReviewer) command(prompt string) []string {
 func reviewerPreparationPrompt(branch string) string {
 	name, _ := json.Marshal(branch)
 	return "Prepare the Vire behavior review for branch " + string(name) + " in this repository. " +
-		"You are preparing a review that the user explicitly delegated. Read the installed Vire review skill and follow its preparation steps, including the independent check and capture approval. " +
+		"You are preparing a review that the user explicitly delegated. Read the installed Vire review skill and follow its preparation steps, including independent inspection, outcome checks, capture approval and the final independent reading. Run vire check --final with the branch flag. Disclose remaining limitations. " +
 		"Use --no-open for review URLs. Record what you can verify and any blocked steps in Vire. " +
 		"Keep application source files untouched. Do not start a second Vire reviewer or wait for feedback in this turn."
 }

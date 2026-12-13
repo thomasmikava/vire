@@ -140,12 +140,12 @@ const wideSample = window.matchMedia("(min-width: 1060px)");
 const sampleJourney = {
   id: "withdraw",
   steps: [
-    { id: "pending", title: "Open pending request", frame: requestEvidence },
-    { id: "confirm", title: "Confirm withdrawal", new: true, frame: {
+    { id: "pending", title: "Members can withdraw", note: "Pending requests now have a Withdraw button. Approved requests stay locked.", frame: requestEvidence },
+    { id: "confirm", title: "Confirm withdrawal", note: "Members can still go back before the request is withdrawn.", new: true, frame: {
       evidence: "Ask for confirmation", after: "assets/request-confirm.webp",
       afterAlt: "A confirmation dialog asks whether to withdraw the request."
     } },
-    { id: "history", title: "See Withdrawn", new: true, frame: {
+    { id: "history", title: "See Withdrawn", note: "The request stays in the member’s history with its new status.", new: true, frame: {
       evidence: "Return to the request", after: "assets/request-withdrawn.webp",
       afterAlt: "The request now shows its Withdrawn status."
     } }
@@ -203,7 +203,7 @@ function renderSampleFlow(figure, expanded) {
     if (!info) return VireFlow.renderStepDetails({ id: detailsId });
     const { step, status } = info;
     return VireFlow.renderStepDetails({
-      id: detailsId, titleId, stepId, title: step.title, status, frame: step.frame,
+      id: detailsId, titleId, stepId, title: step.title, status, frame: step.frame, text: step.note,
       openScreenshots: (trigger, version) => showEvidence(step.frame, trigger, version),
       links: [["Behavior", withdrawCard.querySelector("h3").textContent, showSampleCard]]
     });

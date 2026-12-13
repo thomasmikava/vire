@@ -296,7 +296,7 @@ const VireFlow = (() => {
   function flowNodeButton(j, lay, node, step, { detailsId, onSelect }, style) {
     const info = node.info;
     const title = flowNodeTitle(j, node);
-    const status = node.pill ? "no change" : STATUS_WORD[info.status];
+    const status = node.pill ? "context" : info.statusLabel || STATUS_WORD[info.status];
     const label = [title, status, info?.noShot && "no screenshot", info?.reviewItems, info?.findingCue,
       info?.otherOutcomes, info?.linked && "linked flow"].filter(Boolean).join(", ");
     const next = style ? lay.edges.filter(edge => edge.a === node.id).map(edge =>
@@ -518,11 +518,11 @@ const VireFlow = (() => {
     }
     return canvas;
   }
-  function flowNodeContent({ status, step, reviewItems, otherOutcomes, findingCue, linked }) {
+  function flowNodeContent({ status, statusLabel, step, reviewItems, otherOutcomes, findingCue, linked }) {
     const cues = [reviewItems, otherOutcomes].filter(Boolean).map(text => el("span", { class: "fcue" }, text));
     if (findingCue) cues.unshift(el("span", { class: "fcue finding-cue" }, icon("flag", 11, 2), findingCue));
     if (linked) cues.push(el("span", { class: "fcue" }, icon("flow", 11, 2), "Flow"));
-    return [tag(status), el("span", { class: "ftitle" }, step.title), cues.length && el("span", { class: "fcues" }, cues)];
+    return [tag(status, statusLabel), el("span", { class: "ftitle" }, step.title), cues.length && el("span", { class: "fcues" }, cues)];
   }
   function stepTitle(j, id) { const s = arr(j.steps).find(x => x.id === id); return s ? s.title : id; }
 
@@ -539,13 +539,9 @@ const VireFlow = (() => {
     };
   }
 
-  function renderStepDetails({ id, titleId, stepId, title, status, text, missingScreenshot, frame, captureContext, openScreenshots, links = [], onReview }) {
+  function renderStepDetails({ id, titleId, stepId, title, status, statusLabel, text, missingScreenshot, frame, captureContext, openScreenshots, links = [], onReview }) {
     if (!title) return el("div", { id, hidden: true });
-    const description = text || {
-      new: "This state is new in this branch.",
-      changed: "This state looks different now.",
-      same: "This state looks the same as before."
-    }[status];
+    const description = [text, missingScreenshot && "No screenshot available."].filter(Boolean).join(" ");
     const preview = (side, label) => btn([
       el("span", {}, label),
       el("span", { class: "thumb-image" }, el("img", { src: frame[side], alt: "", loading: "lazy" }), screenshotExpandIcon())
@@ -561,9 +557,9 @@ const VireFlow = (() => {
       frame.before && frame.after && btn("Compare screenshots", event => openScreenshots(event.currentTarget),
         { class: "btn plain compare-screenshots", "aria-haspopup": "dialog", "data-focus": "step-preview:" + stepId + ":compare" })),
       el("div", { class: "insp-body" },
-        el("div", { class: "insp-title" }, tag(status), el("h4", { id: titleId, tabindex: "-1" }, title)),
+        el("div", { class: "insp-title" }, tag(status, statusLabel), el("h4", { id: titleId, tabindex: "-1" }, title)),
         captureContext && el("p", { class: "capture-context" }, captureContext),
-        el("p", { class: "insp-text" }, description + (missingScreenshot ? " Vire has no screenshot of it." : "")),
+        description && el("p", { class: "insp-text" }, description),
         links.length && el("div", { class: "links" }, links.map(([kind, label, run, shotRef, decision]) => el(run ? "button" : "div",
           { class: decision ? "link finding-link" : "link", type: run ? "button" : null, onclick: run,
             "aria-haspopup": shotRef && "dialog", "data-focus": shotRef && "step-shot:" + stepId + ":" + shotRef },

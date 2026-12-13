@@ -14,11 +14,15 @@ const (
 )
 
 type captureRun struct {
-	Plan        string    `json:"plan"`
-	Base        string    `json:"base"`
-	Head        string    `json:"head"`
-	Phase       string    `json:"phase"`
-	CompletedAt time.Time `json:"completedAt,omitzero"`
+	StartedAt   time.Time         `json:"startedAt,omitzero"`
+	DurationMS  int64             `json:"durationMs,omitempty"`
+	Reasons     map[string]string `json:"reasons,omitempty"`
+	Sides       []sideReport      `json:"sides,omitempty"`
+	Plan        string            `json:"plan"`
+	Base        string            `json:"base"`
+	Head        string            `json:"head"`
+	Phase       string            `json:"phase"`
+	CompletedAt time.Time         `json:"completedAt,omitzero"`
 }
 
 func (r captureRun) active() bool {
@@ -118,7 +122,7 @@ func (h reviewHub) capturePlanView(s store, plan capturePlan) capturePlanView {
 func pendingCaptureScenarios(review Review, scenarios []Scenario, config Config, plan capturePlan, missing []CaptureIssue) []Scenario {
 	review.AllCapture = review.AllCapture || review.CaptureConfigID != digest([]byte(plan.ConfigHash+"\x00"+plan.Image))
 	for _, issue := range missing {
-		if issue.Scenario != "" {
+		if issue.Scenario != "" && issue.Reason != missingOriginalScreen {
 			review.CaptureDirty = addUnique(review.CaptureDirty, issue.Scenario)
 		}
 	}

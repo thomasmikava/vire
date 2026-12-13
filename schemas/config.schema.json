@@ -28,6 +28,10 @@
     "captureImage": {
       "type": "string"
     },
+    "cacheBuild": {
+      "type": "boolean",
+      "description": "Opt in to a private build artifact per revision. Only for offline checkout commands that implement VIRE_BUILD_INPUT and VIRE_BUILD_OUTPUT. Always run scenarios on fresh data."
+    },
     "checkout": {
       "$ref": "#/$defs/Command"
     },
@@ -220,6 +224,12 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1,
+          "description": "Only for action fixture in an isolated web scenario with writes:true. Run an executable and its arguments against the scenario's disposable data while keeping the browser open. Both sides run identical arguments. A nonzero exit fails the step."
+        },
         "action": {
           "type": "string"
         },

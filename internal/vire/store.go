@@ -34,26 +34,27 @@ type Role struct {
 }
 
 type Config struct {
-	Version   int                 `json:"version"`
-	Base      string              `json:"base,omitempty"`
-	Visible   []string            `json:"visiblePaths"`
-	Visual    []string            `json:"visualPaths,omitzero"`
-	Image     string              `json:"captureImage,omitempty"`
-	Checkout  Command             `json:"checkout,omitempty,omitzero"`
-	Start     Command             `json:"start,omitempty,omitzero"`
-	Stop      Command             `json:"stop,omitempty,omitzero"`
-	Prepare   []Command           `json:"prepare,omitempty"`
-	Ready     string              `json:"ready,omitempty"`
-	Port      int                 `json:"port,omitempty"`
-	Roles     map[string]Role     `json:"roles,omitempty"`
-	Viewports map[string]Viewport `json:"viewports,omitempty"`
-	Locales   []string            `json:"locales,omitempty"`
-	WebFonts  []string            `json:"webFonts,omitempty"`
-	Masks     []string            `json:"masks,omitempty"`
-	Redact    []string            `json:"redact,omitempty"`
-	PassEnv   []string            `json:"passEnv,omitempty"`
-	Sweep     []Scenario          `json:"sweep,omitempty"`
-	Clock     string              `json:"clock,omitempty"`
+	Version    int                 `json:"version"`
+	Base       string              `json:"base,omitempty"`
+	Visible    []string            `json:"visiblePaths"`
+	Visual     []string            `json:"visualPaths,omitzero"`
+	Image      string              `json:"captureImage,omitempty"`
+	CacheBuild bool                `json:"cacheBuild,omitempty"`
+	Checkout   Command             `json:"checkout,omitempty,omitzero"`
+	Start      Command             `json:"start,omitempty,omitzero"`
+	Stop       Command             `json:"stop,omitempty,omitzero"`
+	Prepare    []Command           `json:"prepare,omitempty"`
+	Ready      string              `json:"ready,omitempty"`
+	Port       int                 `json:"port,omitempty"`
+	Roles      map[string]Role     `json:"roles,omitempty"`
+	Viewports  map[string]Viewport `json:"viewports,omitempty"`
+	Locales    []string            `json:"locales,omitempty"`
+	WebFonts   []string            `json:"webFonts,omitempty"`
+	Masks      []string            `json:"masks,omitempty"`
+	Redact     []string            `json:"redact,omitempty"`
+	PassEnv    []string            `json:"passEnv,omitempty"`
+	Sweep      []Scenario          `json:"sweep,omitempty"`
+	Clock      string              `json:"clock,omitempty"`
 }
 
 type Service struct {
@@ -200,6 +201,9 @@ func (s store) update(edit func(*Review) error) (Review, error) {
 	r.Dismissals = nonNil(r.Dismissals)
 	r.TodoHunks = nonNil(r.TodoHunks)
 	r.CaptureDirty = nonNil(r.CaptureDirty)
+	if r.FinalPass != nil && r.FinalPass.Revision != reportRevision(r) {
+		r.FinalPass = nil
+	}
 	data, err := jsonDocument(r)
 	if err != nil {
 		return Review{}, err
@@ -349,6 +353,7 @@ func syncReview(r *Review, c Commits, hunks []Hunk, flows, before []Flow, rewrit
 	first := r.Round == 0
 	previous := r.Commits
 	r.Commits = c
+	r.FinalPass = nil
 	r.Overview = nil
 	r.Round++
 	lookup := lookupHunks(hunks)
@@ -377,6 +382,7 @@ func syncReview(r *Review, c Commits, hunks []Hunk, flows, before []Flow, rewrit
 		}
 		r.CaptureDirty = addUnique(r.CaptureDirty, card.Scenarios...)
 		card.Round = r.Round
+		delete(r.ReviewedItems, card.ID)
 		card.Change = "removed"
 		for _, h := range hunks {
 			if slices.Contains(card.Sources, h.Path) || slices.Contains(card.Sources, h.OldPath) {
@@ -385,6 +391,9 @@ func syncReview(r *Review, c Commits, hunks []Hunk, flows, before []Flow, rewrit
 			}
 		}
 	}
+	r.Checks = slices.DeleteFunc(r.Checks, func(check OutcomeCheck) bool {
+		return !slices.ContainsFunc(r.Cards, func(c Card) bool { return c.ID == check.Card && activeCaptureCard(c) })
+	})
 	r.Independent = slices.DeleteFunc(r.Independent, func(f Finding) bool { _, ok := cardFingerprint(f.Hunks, lookup); return !ok })
 	r.IndependentHunks = slices.DeleteFunc(r.IndependentHunks, func(id string) bool { _, ok := lookup[id]; return !ok })
 	r.AllCapture = r.AllCapture || first || rewrite || previous.MergeBase != c.MergeBase
@@ -431,6 +440,14 @@ func invalidateStaleCaptures(r *Review) {
 	}
 	usesStaleEvidence := func(ids []string) bool {
 		return slices.ContainsFunc(ids, func(id string) bool { return stale[id] })
+	}
+	if r.Overview != nil {
+		for i := range r.Overview.Rechecks {
+			check := &r.Overview.Rechecks[i]
+			if check.Status == "verified" && usesStaleEvidence(check.Evidence) {
+				check.Status = "unverified"
+			}
+		}
 	}
 	for i := range r.Cards {
 		card := &r.Cards[i]

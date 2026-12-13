@@ -25,8 +25,9 @@ const usage = `Vire reviews what a code change does for users.
   snapshot  [--branch NAME] [--base REF] [--adopt]  Save the current working tree
   diff      [--branch NAME] [--base REF] [--changed] [--working]
   record    [--branch NAME] [--working] < record.json
-  check     [--branch NAME] [--working] [--coverage-only]
-  capture   [plan|approve] [--branch NAME] [--wait] [--working]
+  check     [--branch NAME] [--working] [--coverage-only | --final]
+  capture   [plan|approve|profiles|status] [--branch NAME] [--wait] [--working] [--rerun]
+  capture plan [--branch NAME] [--working] --profile NAME
   capture plan [--branch NAME] [--working] --setup < setup.json
   review    [--branch NAME] [--no-open|--json] [--working] [--activity reviewing|saved]
   reviews   [--no-open]     Open the local list of reviews
@@ -50,7 +51,7 @@ type cliOptions struct {
 	branch, base, out, activity                                string
 	working, changed, hook, noOpen, readOnly, jsonOutput, wait bool
 	adopt, captureSetup                                        bool
-	coverageOnly                                               bool
+	coverageOnly, final                                        bool
 }
 
 type coverageError struct{ count int }
@@ -139,7 +140,8 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		flags.BoolVar(&o.working, "working", false, "use the saved working-tree snapshot for this branch")
 	}
 	sub := ""
-	var question, request, claim, reviewerHost, noteItem, lookupID, codeID string
+	var rerun bool
+	var profile, question, request, claim, reviewerHost, noteItem, lookupID, codeID string
 	var resourceKind, resourceLabel, resourceID string
 	var allFileChanges bool
 	var legacyAuthor, legacyReviewer bool
@@ -156,14 +158,19 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		flags.BoolVar(&legacyAuthor, "author", false, "deprecated compatibility option")
 		flags.BoolVar(&legacyReviewer, "reviewer", false, "deprecated compatibility option")
 	case "check":
+		flags.BoolVar(&o.final, "final", false, "require answered checks, independent review and a current final pass")
 		flags.BoolVar(&o.hook, "stop-hook", false, "accept Claude Code Stop hook JSON")
 		flags.BoolVar(&o.coverageOnly, "coverage-only", false, "check that changes have cards without requiring capture")
 	case "capture":
 		flags.BoolVar(&o.wait, "wait", false, "wait up to five minutes for reviewer approval")
-		if len(args) > 0 && (args[0] == "plan" || args[0] == "approve") {
+		if len(args) > 0 && slices.Contains([]string{"plan", "approve", "profiles", "status"}, args[0]) {
 			sub, args = args[0], args[1:]
 		}
+		if sub == "" {
+			flags.BoolVar(&rerun, "rerun", false, "repeat all checks with fresh data, including verified scenarios")
+		}
 		if sub == "plan" {
+			flags.StringVar(&profile, "profile", "", "use a reusable capture setup from this repository")
 			flags.BoolVar(&o.captureSetup, "setup", false, "read capture setup for this review as JSON on stdin")
 		}
 	case "review":
@@ -212,6 +219,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
+	if profile != "" && o.captureSetup {
+		return errors.New("choose --profile or --setup")
+	}
 	if legacyAuthor && legacyReviewer {
 		return errors.New("choose --author or --reviewer")
 	}
@@ -220,6 +230,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 	}
 	if flags.NArg() > 0 && !(command == "agent" && sub == "connect") {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
+	}
+	if o.final && (o.hook || o.coverageOnly) {
+		return errors.New("--final requires a full check")
 	}
 	if command == "reviews" {
 		hub, err := localReviewHub()
@@ -284,6 +297,14 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		s, err = committedStore.workingStore()
 		if err != nil {
 			return err
+		}
+	}
+	if command == "capture" {
+		switch sub {
+		case "profiles":
+			return captureProfiles(ctx, s, out)
+		case "status":
+			return captureStatus(s, out)
 		}
 	}
 	switch command {
@@ -502,19 +523,30 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return encode(out, map[string]any{"branch": branch, "cards": len(res.Cards), "path": s.dir})
 	case "check":
 		readiness := captureReadiness(s, res, c, configHash)
+		coverage := res
 		if o.working && s.dir != committedStore.dir {
 			// Cards already recorded for committed changes cover the matching worktree hunks.
 			committed, readErr := committedStore.read()
 			if readErr != nil {
 				return readErr
 			}
-			res.Cards = append(res.Cards, committed.Cards...)
-			res.Dismissals = append(res.Dismissals, committed.Dismissals...)
+			coverage.Cards = append(coverage.Cards, committed.Cards...)
+			coverage.Dismissals = append(coverage.Dismissals, committed.Dismissals...)
 		}
-		missing := missingCoverage(res, hunks)
+		missing := missingCoverage(coverage, hunks)
 		output := map[string]any{"missing": nonNil(missing)}
+		var quality qualityReport
 		if !o.coverageOnly && !o.hook {
 			output["readiness"] = readiness
+			quality = assessQuality(res, readiness)
+			if len(missing) > 0 {
+				quality.Status = "pending"
+				quality.Issues = append(quality.Issues, "cover the remaining visible changes")
+			}
+			output["quality"] = quality
+			if warnings := briefingWarnings(res); len(warnings) > 0 {
+				output["briefingWarnings"] = warnings
+			}
 			if gaps := unmappedVisualStates(res); len(gaps) > 0 {
 				output["flowGaps"] = gaps
 			}
@@ -534,6 +566,9 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		if !o.coverageOnly && !o.hook && readiness.Status == "draft" {
 			return errCaptureDraft
 		}
+		if o.final && quality.Status == "pending" {
+			return errors.New("review incomplete. See quality in the check result")
+		}
 		return nil
 	case "review":
 		if o.jsonOutput {
@@ -550,7 +585,7 @@ func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error 
 		return hub.queueReviewer(ctx, s, reviewerHost, res.Commits, o.noOpen, false, out)
 	case "capture":
 		hub, _ := localReviewHub()
-		return hub.captureCommand(ctx, s, res, c, l, configHash, sub, o.wait, o.captureSetup, in, out)
+		return hub.captureCommand(ctx, s, res, c, l, configHash, captureOptions{sub: sub, wait: o.wait, setup: o.captureSetup, profile: profile, rerun: rerun}, in, out)
 	}
 	return nil
 }
@@ -599,6 +634,20 @@ func promoteDraft(r *Review, draft Review, hunks []Hunk) error {
 			continue
 		}
 		if _, ok := cardFingerprint(card.Hunks, lookup); ok {
+			// The matching source can be carried forward. Its draft test
+			// results cannot verify a different saved comparison.
+			if card.Status == "verified" {
+				card.Status = "inferred"
+			}
+			card.Evidence = nil
+			card.Claims = slices.Clone(card.Claims)
+			for i := range card.Claims {
+				claim := &card.Claims[i]
+				if claim.Status == "verified" {
+					claim.Status = "inferred"
+				}
+				claim.Answers = ""
+			}
 			promoted.Cards = append(promoted.Cards, card)
 		}
 	}
@@ -609,6 +658,18 @@ func promoteDraft(r *Review, draft Review, hunks []Hunk) error {
 	}
 	if len(promoted.Cards) > 0 {
 		promoted.Scenarios = draft.Scenarios
+		// Merge only the questions for promoted cards. Results and final
+		// independent readings belong to the original comparison.
+		replacing := func(q OutcomeCheck) bool {
+			return slices.ContainsFunc(promoted.Cards, func(c Card) bool { return c.ID == q.Card })
+		}
+		checks := slices.DeleteFunc(slices.Clone(r.Checks), replacing)
+		for _, q := range draft.Checks {
+			if replacing(q) {
+				checks = append(checks, q)
+			}
+		}
+		promoted.Checks = &checks
 	}
 	if len(promoted.Cards) == 0 && len(promoted.Dismissals) == 0 {
 		return nil

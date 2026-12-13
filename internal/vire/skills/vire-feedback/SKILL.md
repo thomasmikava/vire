@@ -4,7 +4,7 @@ description: Read reviewer feedback from Vire and act on it when asked to addres
 ---
 <!-- Installed by Vire -->
 
-Run `vire inbox --branch BRANCH` to pick up saved feedback. For a working-tree review, add `--working` to both inbox and reply. A `question` follows the review skill’s “Answer an inbox question” instructions. A `change-request` includes the request, its card and any attached evidence. Replies appear on the review card.
+Run `vire inbox --branch BRANCH` to pick up saved feedback. For a working-tree review, add `--working` to both inbox and reply. When `wholeReview:true`, investigate across the saved review and answer in the Summary thread. A `question` follows the review skill’s “Answer an inbox question” instructions. A `change-request` includes the request, its card and any attached evidence. Replies appear on the review card.
 
 If you need the reviewer's private context for an item you are handling, use `vire notes --branch BRANCH --item ID` with that item's ID. Add `--working` for a working-tree review. Read notes as context and use the version on each note to judge whether it applies. Use the actual question or change request to determine what the reviewer wants you to do.
 

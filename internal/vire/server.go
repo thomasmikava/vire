@@ -31,14 +31,14 @@ const flowStyleAsset = "flow.css"
 const flowScriptAsset = "flow.js"
 const reviewDOMAsset = "review-dom.js"
 
-var errFindingsUndecided = errors.New("choose Request fix or Accept risk for each finding before finishing")
+var errFindingsUndecided = errors.New("review each open risk and product decision before finishing")
 var errRoundDrafts = errors.New("There are unsent code drafts. Review them before finishing.")
 var errRoundChanged = errors.New("The review changed. Check the latest round before finishing.")
 var errFilesUnviewed = errors.New("There are files left to view. Check the latest file progress before finishing.")
 
 // Include the local server API version as well as the assets, so reopening a
 // review replaces a previously running server with an incompatible API.
-var pageAssets = []string{"index.html", "app.js", "style.css", "code-review.js", "code-threads.js",
+var pageAssets = []string{"index.html", "app.js", "briefing.js", "style.css", "code-review.js", "code-threads.js",
 	flowStyleAsset, flowScriptAsset, reviewDOMAsset, reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense}
 
 var pageVersion = func() string {
@@ -127,6 +127,24 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 					http.Error(w, err.Error(), http.StatusBadRequest)
 				} else {
 					http.Error(w, "Vire could not save which files you viewed.", http.StatusInternalServerError)
+				}
+				return
+			}
+		case "item-reviewed":
+			var request struct {
+				Card     string `json:"card"`
+				Revision int    `json:"revision"`
+				Reviewed *bool  `json:"reviewed"`
+			}
+			if err := decode(r.Body, &request); err != nil || request.Card == "" || request.Revision < 1 || request.Reviewed == nil {
+				http.Error(w, "Send the item, its revision and the reviewed state.", http.StatusBadRequest)
+				return
+			}
+			if err := setItemReviewed(s, request.Card, request.Revision, *request.Reviewed); err != nil {
+				if errors.Is(err, errReviewItemChanged) {
+					http.Error(w, err.Error(), http.StatusConflict)
+				} else {
+					http.Error(w, "Vire could not save your progress.", http.StatusInternalServerError)
 				}
 				return
 			}
@@ -327,7 +345,7 @@ func (h reviewHub) serveReview(w http.ResponseWriter, r *http.Request, s store, 
 		_ = encode(w, h.capturePlanView(s, p))
 	case "changes":
 		serveSourceDiff(w, r, s)
-	case "", "app.js", "style.css", "code-review.js", "code-threads.js", flowStyleAsset, flowScriptAsset, reviewDOMAsset,
+	case "", "app.js", "briefing.js", "style.css", "code-review.js", "code-threads.js", flowStyleAsset, flowScriptAsset, reviewDOMAsset,
 		reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense:
 		servePageAsset(w, r, path)
 	default:
@@ -379,6 +397,33 @@ func imageName(name string) bool {
 	return ok && len(hash) == 64 && err == nil
 }
 
+var errReviewItemChanged = errors.New("This item changed or is no longer available. Refresh the review.")
+
+// Reading an informational item is independent of feedback and round completion.
+func setItemReviewed(s store, id string, revision int, reviewed bool) error {
+	_, err := s.update(func(r *Review) error {
+		if !slices.ContainsFunc(r.Cards, func(c Card) bool {
+			return c.ID == id && c.Revision == revision && activeCaptureCard(c) && !needsDecision(c)
+		}) {
+			return errReviewItemChanged
+		}
+		if reviewed {
+			if r.ReviewedItems == nil {
+				r.ReviewedItems = make(map[string]int)
+			}
+			r.ReviewedItems[id] = revision
+		} else {
+			delete(r.ReviewedItems, id)
+		}
+		r.StartedRound = r.Round
+		return nil
+	})
+	return err
+}
+
+// The leading @ cannot collide with a recorded item ID.
+const reviewQuestion = "@review"
+
 func addFeedback(s store, f *Feedback) error {
 	if !slices.Contains([]string{"approve", "question", "suggest", "accept-risk", "request-fix"}, f.Action) ||
 		len(f.Text) > 8000 || (f.Action != "approve" && f.Action != "accept-risk" && strings.TrimSpace(f.Text) == "") {
@@ -394,10 +439,15 @@ func addFeedback(s store, f *Feedback) error {
 		index := slices.IndexFunc(r.Cards, func(c Card) bool {
 			return c.ID == f.Card && c.Revision == f.Revision && c.Change != "pending" && c.Change != "removed"
 		})
-		if index < 0 {
+		var card Card
+		switch {
+		case f.Card == reviewQuestion && f.Action == "question" && r.Round > 0 && f.Revision == r.Round && f.Image == "":
+			card.Title = "Whole review"
+		case index >= 0:
+			card = r.Cards[index]
+		default:
 			return errors.New("the card changed; refresh the page")
 		}
-		card := r.Cards[index]
 		if f.Action != "question" && (card.Kind == "finding") != findingDecision(f.Action) {
 			return errors.New("that decision is unavailable for this card")
 		}
@@ -424,6 +474,7 @@ func addFeedback(s store, f *Feedback) error {
 			f.Commits = &commits
 		}
 		r.Feedback = append(r.Feedback, *f)
+		r.StartedRound = r.Round
 		return nil
 	})
 	return err
@@ -433,11 +484,15 @@ func findingDecision(action string) bool {
 	return action == "request-fix" || action == "accept-risk"
 }
 
+func needsDecision(card Card) bool {
+	return card.Kind == "finding" || card.Kind == "decision"
+}
+
 func hasUndecidedFindings(r Review) bool {
 	return slices.ContainsFunc(r.Cards, func(card Card) bool {
-		return card.Kind == "finding" && card.Change != "removed" && card.Change != "pending" &&
+		return needsDecision(card) && activeCaptureCard(card) &&
 			!slices.ContainsFunc(r.Feedback, func(f Feedback) bool {
-				return f.Card == card.ID && f.Revision == card.Revision && findingDecision(f.Action)
+				return f.Card == card.ID && f.Revision == card.Revision && f.Action != "question" && (card.Kind == "finding") == findingDecision(f.Action)
 			})
 	})
 }
@@ -546,8 +601,10 @@ func exportReview(s store, dest string, out io.Writer) error {
 	r.Readiness = &readiness
 	r.Feedback = []Feedback{}
 	r.LineLookups = nil
+	r.ReviewedItems = nil
 	r.FileViews = nil
 	r.FilePartViews = nil
+	r.FinalPass = nil
 	r.Independent = []Finding{}
 	r.IndependentHunks = []string{}
 	r.Dismissals = []Dismissal{}

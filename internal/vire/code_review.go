@@ -143,6 +143,9 @@ func updateFileViews(s store, viewed bool, ranges *[]lineRange, selectPaths func
 				delete(review.FileViews, target.current)
 			}
 		}
+		if viewed {
+			review.StartedRound = review.Round
+		}
 		return nil
 	})
 	return err

@@ -96,6 +96,9 @@ func TestFileViewsSurviveReviewRerun(t *testing.T) {
 		mark(path, files[path], true, http.StatusNoContent)
 	}
 	mark("docs/guide.txt", files["docs/guide.txt"], true, http.StatusNoContent)
+	if marked, _ := load(); marked.roundStatus() != "in-progress" {
+		t.Fatal("marking a file viewed did not start the round")
+	}
 	request(http.MethodPost, "round", `{"round":1}`, http.StatusNoContent)
 
 	writeTest(t, r.root, "views/form.txt", "edited in the second round\n")
@@ -112,6 +115,9 @@ func TestFileViewsSurviveReviewRerun(t *testing.T) {
 	if second.FileViews["docs/guide.txt"] != updated["docs/guide.txt"] {
 		t.Fatal("an unrelated commit and review rerun dropped the guide's viewed mark")
 	}
+	if second.roundStatus() != "not-started" {
+		t.Fatal("a carried file-view mark started the new round")
+	}
 	form := second.FilePartViews["views/form.txt"]
 	if second.FileViews["views/form.txt"] != "" || form.Fingerprint != updated["views/form.txt"] ||
 		!slices.Equal(form.Ranges, []lineRange{{Side: "before", Start: 1, End: 1}}) {
@@ -125,7 +131,8 @@ func TestFileViewsSurviveReviewRerun(t *testing.T) {
 	mark("docs/guide.txt", files["docs/guide.txt"], false, http.StatusNoContent)
 	mark("views/form.txt", updated["views/form.txt"], true, http.StatusNoContent)
 	third, _ := load()
-	if third.FileViews["docs/guide.txt"] != "" || third.FileViews["views/form.txt"] != updated["views/form.txt"] {
+	if third.FileViews["docs/guide.txt"] != "" || third.FileViews["views/form.txt"] != updated["views/form.txt"] ||
+		third.roundStatus() != "in-progress" {
 		t.Fatalf("expected the explicit unmark and mark to persist: %+v", third.FileViews)
 	}
 	request(http.MethodPost, "round", `{"round":2}`, http.StatusConflict)

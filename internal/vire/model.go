@@ -3,47 +3,55 @@ package vire
 import "encoding/json"
 
 type Claim struct {
+	Effect   string   `json:"effect,omitempty"`
+	Answers  string   `json:"answers,omitempty"`
 	Text     string   `json:"text"`
 	Status   string   `json:"status"`
 	Evidence []string `json:"evidence,omitempty"`
+	Example  bool     `json:"example,omitempty"`
 }
 
 type Card struct {
-	ID           string   `json:"id"`
-	Kind         string   `json:"kind"`
-	Key          string   `json:"key,omitempty"`
-	Title        string   `json:"title"`
-	Role         string   `json:"role,omitempty"`
-	Surface      string   `json:"surface,omitempty"`
-	Trigger      string   `json:"trigger,omitempty"`
-	Before       string   `json:"before,omitempty"`
-	After        string   `json:"after,omitempty"`
-	Scenario     string   `json:"scenario,omitempty"`
-	Expected     string   `json:"expected,omitempty"`
-	Failure      string   `json:"failure,omitempty"`
-	Status       string   `json:"status"`
-	Claims       []Claim  `json:"claims,omitempty"`
-	Label        string   `json:"label,omitempty"`
-	Case         string   `json:"case,omitempty"`
-	Choice       string   `json:"choice,omitempty"`
-	Alternatives []string `json:"alternatives,omitempty"`
-	Reason       string   `json:"reason,omitempty"`
-	State        string   `json:"state,omitempty"`
-	Checked      bool     `json:"checked,omitempty"`
-	Stored       string   `json:"stored,omitempty"`
-	Migration    string   `json:"migration,omitempty"`
-	Existing     string   `json:"existing,omitempty"`
-	Deletion     string   `json:"deletion,omitempty"`
-	Schema       string   `json:"schema,omitempty"`
-	Sources      []string `json:"sources,omitempty"`
-	Hunks        []string `json:"hunks,omitempty"`
-	Scenarios    []string `json:"scenarios,omitempty"`
-	Evidence     []string `json:"evidence,omitempty"`
-	Priority     int      `json:"priority,omitempty"`
-	Fingerprint  string   `json:"fingerprint,omitempty"`
-	Revision     int      `json:"revision,omitempty"`
-	Round        int      `json:"round,omitempty"`
-	Change       string   `json:"change,omitempty"`
+	Explanation  string       `json:"explanation,omitempty"`
+	Impact       string       `json:"impact,omitempty"`
+	Watch        string       `json:"watch,omitempty"`
+	Example      *ReviewTable `json:"example,omitempty"`
+	Prompt       string       `json:"prompt,omitempty"`
+	ID           string       `json:"id"`
+	Kind         string       `json:"kind"`
+	Key          string       `json:"key,omitempty"`
+	Title        string       `json:"title"`
+	Role         string       `json:"role,omitempty"`
+	Surface      string       `json:"surface,omitempty"`
+	Trigger      string       `json:"trigger,omitempty"`
+	Before       string       `json:"before,omitempty"`
+	After        string       `json:"after,omitempty"`
+	Scenario     string       `json:"scenario,omitempty"`
+	Expected     string       `json:"expected,omitempty"`
+	Failure      string       `json:"failure,omitempty"`
+	Status       string       `json:"status"`
+	Claims       []Claim      `json:"claims,omitempty"`
+	Label        string       `json:"label,omitempty"`
+	Case         string       `json:"case,omitempty"`
+	Choice       string       `json:"choice,omitempty"`
+	Alternatives []string     `json:"alternatives,omitempty"`
+	Reason       string       `json:"reason,omitempty"`
+	State        string       `json:"state,omitempty"`
+	Checked      bool         `json:"checked,omitempty"`
+	Stored       string       `json:"stored,omitempty"`
+	Migration    string       `json:"migration,omitempty"`
+	Existing     string       `json:"existing,omitempty"`
+	Deletion     string       `json:"deletion,omitempty"`
+	Schema       string       `json:"schema,omitempty"`
+	Sources      []string     `json:"sources,omitempty"`
+	Hunks        []string     `json:"hunks,omitempty"`
+	Scenarios    []string     `json:"scenarios,omitempty"`
+	Evidence     []string     `json:"evidence,omitempty"`
+	Priority     int          `json:"priority,omitempty"`
+	Fingerprint  string       `json:"fingerprint,omitempty"`
+	Revision     int          `json:"revision,omitempty"`
+	Round        int          `json:"round,omitempty"`
+	Change       string       `json:"change,omitempty"`
 }
 
 type Ticket struct {
@@ -111,10 +119,15 @@ type Journey struct {
 }
 
 type Finding struct {
-	Key     string   `json:"key"`
-	Surface string   `json:"surface,omitempty"`
-	Title   string   `json:"title"`
-	Hunks   []string `json:"hunks"`
+	Card      string   `json:"card,omitempty"`
+	Check     string   `json:"check,omitempty"`
+	Screen    bool     `json:"screen,omitempty"`
+	Concern   string   `json:"concern,omitempty"`
+	Dismissed string   `json:"dismissed,omitempty"`
+	Key       string   `json:"key"`
+	Surface   string   `json:"surface,omitempty"`
+	Title     string   `json:"title"`
+	Hunks     []string `json:"hunks"`
 }
 
 type Dismissal struct {
@@ -123,31 +136,33 @@ type Dismissal struct {
 }
 
 type Step struct {
-	Action           string `json:"action"`
-	Target           string `json:"target,omitempty"`
-	Value            string `json:"value,omitempty"`
-	Title            string `json:"title,omitempty"`
-	Env              string `json:"env,omitempty"`
-	Optional         bool   `json:"optional,omitempty"`
-	ExpectedStatuses []int  `json:"expectedStatuses,omitempty"`
+	Action           string   `json:"action"`
+	Args             []string `json:"args,omitempty"`
+	Target           string   `json:"target,omitempty"`
+	Value            string   `json:"value,omitempty"`
+	Title            string   `json:"title,omitempty"`
+	Env              string   `json:"env,omitempty"`
+	Optional         bool     `json:"optional,omitempty"`
+	ExpectedStatuses []int    `json:"expectedStatuses,omitempty"`
 }
 
 type Scenario struct {
-	ID               string          `json:"id"`
-	Title            string          `json:"title"`
-	Kind             string          `json:"kind"`
-	Route            string          `json:"route,omitempty"`
-	ExpectedStatuses []int           `json:"expectedStatuses,omitempty"`
-	Role             string          `json:"role,omitempty"`
-	Viewport         string          `json:"viewport,omitempty"`
-	Locale           string          `json:"locale,omitempty"`
-	Writes           bool            `json:"writes,omitempty"`
-	AfterOnly        bool            `json:"afterOnly,omitempty"`
-	Steps            []Step          `json:"steps,omitempty"`
-	Method           string          `json:"method,omitempty"`
-	Body             json.RawMessage `json:"body,omitempty"`
-	Command          Command         `json:"command,omitempty,omitzero"`
-	File             string          `json:"file,omitempty"`
+	ID                string          `json:"id"`
+	Title             string          `json:"title"`
+	Kind              string          `json:"kind"`
+	Route             string          `json:"route,omitempty"`
+	ExpectedStatuses  []int           `json:"expectedStatuses,omitempty"`
+	Role              string          `json:"role,omitempty"`
+	Viewport          string          `json:"viewport,omitempty"`
+	Locale            string          `json:"locale,omitempty"`
+	Writes            bool            `json:"writes,omitempty"`
+	AfterOnly         bool            `json:"afterOnly,omitempty"`
+	BeforeUnavailable string          `json:"beforeUnavailable,omitempty"`
+	Steps             []Step          `json:"steps,omitempty"`
+	Method            string          `json:"method,omitempty"`
+	Body              json.RawMessage `json:"body,omitempty"`
+	Command           Command         `json:"command,omitempty,omitzero"`
+	File              string          `json:"file,omitempty"`
 }
 
 type Shot struct {
@@ -215,9 +230,15 @@ type Commits struct {
 	BaseRef   string `json:"baseRef"`
 }
 
+type Recheck struct {
+	Card string `json:"card"`
+	Claim
+}
+
 type ReviewOverview struct {
-	Verified []string `json:"verified,omitempty"`
-	Gaps     []string `json:"gaps,omitempty"`
+	Rechecks []Recheck `json:"rechecks,omitempty"`
+	Verified []string  `json:"verified,omitempty"`
+	Gaps     []string  `json:"gaps,omitempty"`
 }
 
 type ReviewTable struct {
@@ -235,12 +256,16 @@ type ReviewGroup struct {
 }
 
 type Review struct {
+	Checks           []OutcomeCheck          `json:"checks,omitempty"`
+	FinalPass        *FinalPass              `json:"finalPass,omitempty"`
 	SchemaVersion    int                     `json:"schemaVersion"`
 	Branch           string                  `json:"branch"`
 	Working          bool                    `json:"working,omitempty"`
 	Commits          Commits                 `json:"commits"`
 	Round            int                     `json:"round"`
 	ReviewedRound    int                     `json:"reviewedRound"`
+	StartedRound     int                     `json:"startedRound,omitempty"`
+	ReviewedItems    map[string]int          `json:"reviewedItems,omitempty"`
 	FileViews        map[string]string       `json:"fileViews,omitempty"`
 	FilePartViews    map[string]filePartView `json:"filePartViews,omitempty"`
 	Ticket           Ticket                  `json:"ticket"`
@@ -270,6 +295,8 @@ type Review struct {
 }
 
 type Input struct {
+	Checks           *[]OutcomeCheck `json:"checks,omitempty"`
+	FinalPass        *FinalPass      `json:"finalPass,omitempty"`
 	Removed          []string        `json:"removed,omitempty"`
 	Headline         *string         `json:"headline,omitempty"`
 	Summary          *string         `json:"summary,omitempty"`

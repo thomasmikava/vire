@@ -11,6 +11,54 @@ import (
 	"testing"
 )
 
+func TestPartialScreenShowsObservedResultWithoutCompletingComparison(t *testing.T) {
+	st := store{dir: t.TempDir()}
+	sc := Scenario{ID: "repeat", Title: "Import again", Kind: "web", Route: "/import", BeforeUnavailable: "The old preview needs an unavailable service."}
+	if err := validateScenario(sc); err != nil {
+		t.Fatal(err)
+	}
+	invalid := sc
+	invalid.AfterOnly = true
+	if validateScenario(invalid) == nil {
+		t.Fatal("missing before must not be a new state")
+	}
+	plan := capturePlan{ConfigHash: "config", Image: "test"}
+	r := importReview()
+	r.Commits = Commits{MergeBase: "base", Head: "head"}
+	r.CaptureConfigID = digest([]byte(plan.ConfigHash + "\x00" + plan.Image))
+	r.Scenarios = []Scenario{sc}
+	after := sideResult{results: []result{{ID: sc.ID, Shots: []artifact{{Title: "Result", PNG: []byte(testSourcePNG(t, 3, 3))}}}}}
+	e, err := pairEvidence(st, r, sc, sideResult{err: os.ErrPermission}, after, Config{})
+	if err != nil || e.Status != "verified" || len(e.Shots) != 1 || e.Shots[0].New || e.Shots[0].Before != "" {
+		t.Fatalf("unexpected observation %+v, %v", e, err)
+	}
+	r.Evidence = []Evidence{e}
+	r.Cards[0].Scenarios = []string{sc.ID}
+	r.VisualStates = []VisualState{{ID: "result", Title: sc.Title, Cards: []string{"import"}, Shot: "repeat#1"}}
+	readiness := (reviewHub{}).captureReadiness(st, r, Config{}, "config")
+	if readiness.Status != "draft" || len(readiness.Missing) != 1 || readiness.Missing[0].Reason != missingOriginalScreen {
+		t.Fatalf("unexpected readiness %+v", readiness)
+	}
+	if len(pendingCaptureScenarios(r, r.Scenarios, Config{}, plan, readiness.Missing)) != 0 {
+		t.Fatal("replaying a successful observation cannot supply the unavailable original")
+	}
+	if err := recordQuality(&r, Input{}); err == nil || !strings.Contains(err.Error(), "gap") {
+		t.Fatalf("comparison must keep its gap, got %v", err)
+	}
+	r.Checks[0].Gap = sc.BeforeUnavailable
+	r.Checks[0].Attempt = "Tried both preview builds."
+	if err := recordQuality(&r, Input{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(st.dir, e.Shots[0].After)); err != nil {
+		t.Fatal(err)
+	}
+	readiness = (reviewHub{}).captureReadiness(st, r, Config{}, "config")
+	if len(pendingCaptureScenarios(r, r.Scenarios, Config{}, plan, readiness.Missing)) != 1 {
+		t.Fatal("a lost screenshot must be captured again")
+	}
+}
+
 func TestNewScreenCaptureNeedsOnlyHead(t *testing.T) {
 	st := store{dir: t.TempDir()}
 	scenario := Scenario{ID: "receipt", Title: "New receipt", Kind: "web", Route: "/checkout", AfterOnly: true}

@@ -33,12 +33,14 @@ type reviewRegistration struct {
 }
 
 type reviewLink struct {
-	Branch     string    `json:"branch"`
-	Path       string    `json:"path"`
-	SavedAt    time.Time `json:"savedAt"`
-	Reviewing  bool      `json:"reviewing,omitempty"`
-	CodeDrafts int       `json:"codeDrafts,omitempty"`
-	DraftStamp string    `json:"draftStamp"`
+	Branch      string    `json:"branch"`
+	Path        string    `json:"path"`
+	SavedAt     time.Time `json:"savedAt"`
+	Round       int       `json:"round,omitempty"`
+	RoundStatus string    `json:"roundStatus,omitempty"`
+	Reviewing   bool      `json:"reviewing,omitempty"`
+	CodeDrafts  int       `json:"codeDrafts,omitempty"`
+	DraftStamp  string    `json:"draftStamp"`
 }
 
 type reviewDeletion struct {
@@ -352,11 +354,17 @@ func (h reviewHub) catalog(prefix string) ([]repositoryReviews, error) {
 				label += " · Working tree"
 			}
 			code, _ := s.readCodeThreads()
-			add(locations.forStore(s), &reviewLink{
+			entry := reviewLink{
 				Branch: label, Path: prefix + reviewPath(id), SavedAt: stat.ModTime().UTC(),
 				Reviewing: h.isReviewing(s, now), CodeDrafts: len(code.Drafts),
 				DraftStamp: codeDraftStamp(code),
-			})
+			}
+			if review, err := s.read(); err == nil {
+				entry.Round, entry.RoundStatus = review.Round, review.roundStatus()
+			} else {
+				entry.RoundStatus = "unavailable"
+			}
+			add(locations.forStore(s), &entry)
 		}
 	}
 	roots := make([]string, 0, len(byRoot))
@@ -405,6 +413,31 @@ func (h reviewHub) catalog(prefix string) ([]repositoryReviews, error) {
 		groups = append(groups, group)
 	}
 	return groups, nil
+}
+
+func (r Review) roundStatus() string {
+	if r.Round == 0 {
+		return ""
+	}
+	if r.ReviewedRound == r.Round {
+		return "finished"
+	}
+	if r.StartedRound == r.Round {
+		return "in-progress"
+	}
+	if r.StartedRound == 0 {
+		// Earlier versions did not track rounds for file-view actions.
+		if r.Round == 1 && (len(r.FileViews) > 0 || len(r.FilePartViews) > 0) {
+			return "in-progress"
+		}
+		for _, card := range r.Cards {
+			if card.Round == r.Round && card.Change != "pending" && card.Change != "removed" &&
+				slices.ContainsFunc(r.Feedback, func(f Feedback) bool { return f.Card == card.ID && f.Revision == card.Revision }) {
+				return "in-progress"
+			}
+		}
+	}
+	return "not-started"
 }
 
 func (s store) reviewActivityPath() string { return filepath.Join(s.dir, "review.in-progress") }
@@ -752,7 +785,7 @@ func publicPageAsset(path string) (string, bool) {
 		path = "/" + resource
 	}
 	switch path {
-	case "/", "/app.js", "/style.css", "/code-review.js", "/code-threads.js", "/" + flowStyleAsset, "/" + flowScriptAsset,
+	case "/", "/app.js", "/briefing.js", "/style.css", "/code-review.js", "/code-threads.js", "/" + flowStyleAsset, "/" + flowScriptAsset,
 		"/" + reviewDOMAsset, "/" + reviewFontAsset, "/" + reviewSyntaxAsset:
 		return path[1:], true
 	default:
@@ -822,7 +855,7 @@ func (h reviewHub) handler(host, key string, stop func()) http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(groups)
-		case "", "app.js", "style.css", "code-review.js", "code-threads.js", flowStyleAsset, flowScriptAsset, reviewDOMAsset,
+		case "", "app.js", "briefing.js", "style.css", "code-review.js", "code-threads.js", flowStyleAsset, flowScriptAsset, reviewDOMAsset,
 			reviewFontAsset, reviewFontLicense, reviewSyntaxAsset, reviewSyntaxLicense:
 			servePageAsset(w, r, path)
 		default:

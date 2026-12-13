@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -31,6 +30,7 @@ import (
 const frozenClock = "2025-01-15T12:00:00Z"
 
 type worker struct {
+	diagnostic                []byte
 	job                       captureJob
 	browser                   pw.Browser
 	root, origin, port, clock string
@@ -55,13 +55,39 @@ func runWorker(ctx context.Context, in io.Reader, out io.Writer) error {
 	if w.clock == "" {
 		w.clock = frozenClock
 	}
+	var report sideReport
 	if hasCommand(job.Config.Checkout) {
+		started := time.Now()
 		dir, err := os.MkdirTemp(w.root, "checkout-")
 		if err != nil {
 			return err
 		}
-		if _, err := w.command(ctx, dir, job.Config.Checkout); err != nil {
-			return fmt.Errorf("project checkout: %w", err)
+		var env []string
+		path := filepath.Join(dir, "build")
+		if job.Config.CacheBuild {
+			if err := checkCacheConfig(job.Config, job.Local); err != nil {
+				return err
+			}
+			if job.CacheHit {
+				env = append(env, "VIRE_BUILD_INPUT="+buildInput)
+			} else {
+				env = append(env, "VIRE_BUILD_OUTPUT="+path)
+			}
+		}
+		output, err := w.command(ctx, dir, job.Config.Checkout, env...)
+		report.CheckoutMS = time.Since(started).Milliseconds()
+		if err != nil {
+			var failure attemptReport
+			reportFailure(&failure, commandFailure("project checkout", output, err))
+			report.CheckoutExit = failure.ExitCode
+			report.Problem = "checkout: " + failure.Problem
+			return enc.Encode(message{Report: &report})
+		}
+		if job.Config.CacheBuild && !job.CacheHit {
+			if err := sendBuild(enc, path); err != nil {
+				return err
+			}
+			_ = os.Remove(path)
 		}
 	}
 	port := job.Config.Port
@@ -102,22 +128,18 @@ func runWorker(ctx context.Context, in io.Reader, out io.Writer) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		first := w.attempt(ctx, scenario)
-		second := w.attempt(ctx, scenario)
-		if !reflect.DeepEqual(first, second) {
-			first.Flaky = true
+		first, a := w.attempt(ctx, scenario, 1)
+		second, b := w.attempt(ctx, scenario, 2)
+		outcome := replayResult(first, second)
+		if outcome.Flaky && first.Error == "" && second.Error == "" {
+			b.Problem = outcome.Error
 		}
-		// Prefer a successful artifact for inspection while keeping both run failures visible.
-		if first.Error != "" && second.Error == "" {
-			second.Flaky = true
-			second.Error = "The first attempt failed: " + first.Error
-			first = second
-		}
-		results = append(results, first)
+		report.Attempts = append(report.Attempts, a, b)
+		results = append(results, outcome)
 	}
 	protocol.Lock()
 	defer protocol.Unlock()
-	return enc.Encode(message{Results: results})
+	return enc.Encode(message{Results: results, Report: &report, Diagnostic: w.diagnostic})
 }
 
 func startRelays(services map[string]Service, dec *json.Decoder, enc *json.Encoder, protocol *sync.Mutex) (func(), error) {
@@ -166,19 +188,23 @@ func startRelays(services map[string]Service, dec *json.Decoder, enc *json.Encod
 	return closeAll, nil
 }
 
-func (w *worker) attempt(ctx context.Context, s Scenario) result {
+func (w *worker) attempt(ctx context.Context, s Scenario, n int) (result, attemptReport) {
+	started := time.Now()
+	a := attemptReport{Scenario: s.ID, Attempt: n, Stage: s.Kind}
 	value := result{ID: s.ID}
 	current, stop := context.WithTimeout(ctx, 80*time.Second)
 	defer stop()
 	err := w.runScenario(current, s, &value)
 	if err != nil {
+		reportFailure(&a, err)
 		value.Error = redactText(err.Error(), w.job.Config)
 	}
 	value.Text = redactText(value.Text, w.job.Config)
-	return value
+	a.Milliseconds = time.Since(started).Milliseconds()
+	return value, a
 }
 
-func (w *worker) runScenario(ctx context.Context, s Scenario, value *result) error {
+func (w *worker) runScenario(ctx context.Context, s Scenario, value *result) (outErr error) {
 	root, err := os.MkdirTemp(w.root, "scenario-")
 	if err != nil {
 		return err
@@ -202,9 +228,13 @@ func (w *worker) runScenario(ctx context.Context, s Scenario, value *result) err
 		return err
 	}
 	if s.Kind == "command" {
-		output, err := w.command(ctx, data, s.Command)
+		cmd, err := w.newCommand(ctx, data, s.Command)
+		if err != nil {
+			return stageError("command", err)
+		}
+		output, err := runScenarioCommand(cmd)
 		value.Text, value.Label = output, "Command output"
-		return err
+		return commandFailure("command", output, err)
 	}
 	if s.Kind == "file" && len(w.job.Config.Start.Args) == 0 && len(w.job.Config.Start.OS) == 0 {
 		value.Text, value.Label, err = w.previewFile(s.File)
@@ -212,12 +242,12 @@ func (w *worker) runScenario(ctx context.Context, s Scenario, value *result) err
 	}
 	app, err := w.start(ctx, data)
 	if err != nil {
-		return err
+		return stageError("startup", err)
 	}
-	defer app.stop()
+	defer func() { outErr = errors.Join(outErr, app.stop()) }()
 	switch s.Kind {
 	case "web":
-		return w.web(s, login.state, value)
+		return w.web(ctx, data, s, login.state, value)
 	case "http":
 		return w.http(ctx, s, login.state, value)
 	case "file":
@@ -234,15 +264,15 @@ func (w *worker) prepare(ctx context.Context, data string) error {
 			return err
 		}
 	}
-	for _, prepare := range w.job.Config.Prepare {
-		if _, err := w.command(ctx, data, prepare); err != nil {
-			return fmt.Errorf("prepare test data: %w", err)
+	for i, prepare := range w.job.Config.Prepare {
+		if output, err := w.command(ctx, data, prepare); err != nil {
+			return commandFailure(fmt.Sprintf("prepare test data %d", i+1), output, err)
 		}
 	}
 	return nil
 }
 
-func (w *worker) login(ctx context.Context, name string, role Role) (loginSnapshot, error) {
+func (w *worker) login(ctx context.Context, name string, role Role) (saved loginSnapshot, outErr error) {
 	if cached, ok := w.states[name]; ok {
 		return cached, nil
 	}
@@ -259,8 +289,8 @@ func (w *worker) login(ctx context.Context, name string, role Role) (loginSnapsh
 		return snapshot, err
 	}
 	if w.job.Local.Accounts[name] == "create" {
-		if _, err := w.command(ctx, snapshot.data, role.Create); err != nil {
-			return snapshot, err
+		if output, err := w.command(ctx, snapshot.data, role.Create); err != nil {
+			return snapshot, commandFailure("create test account", output, err)
 		}
 	}
 	if len(role.Login) > 0 {
@@ -269,9 +299,14 @@ func (w *worker) login(ctx context.Context, name string, role Role) (loginSnapsh
 		}
 		app, err := w.start(ctx, snapshot.data)
 		if err != nil {
-			return snapshot, err
+			return snapshot, stageError("login startup", err)
 		}
-		defer app.stop()
+		defer func() {
+			if err := app.stop(); err != nil {
+				delete(w.states, name)
+				outErr = errors.Join(outErr, err)
+			}
+		}()
 		browserCtx, err := w.browser.NewContext()
 		if err != nil {
 			return snapshot, err
@@ -283,7 +318,7 @@ func (w *worker) login(ctx context.Context, name string, role Role) (loginSnapsh
 		}
 		page.SetDefaultTimeout(7500)
 		didTOTP := false
-		for _, step := range role.Login {
+		for i, step := range role.Login {
 			if step.Action == "shot" {
 				return snapshot, errors.New("login steps cannot take screenshots")
 			}
@@ -291,7 +326,7 @@ func (w *worker) login(ctx context.Context, name string, role Role) (loginSnapsh
 				didTOTP = true
 			}
 			if err := w.step(page, step); err != nil {
-				return snapshot, fmt.Errorf("log in as %s: %w", name, err)
+				return snapshot, stageError(fmt.Sprintf("login step %d (%s)", i+1, step.Action), fmt.Errorf("log in as %s: %w", name, err))
 			}
 		}
 		if role.Requires2FA && role.TwoFactor == "totp" && !didTOTP {
@@ -391,7 +426,7 @@ func (w *worker) http(ctx context.Context, s Scenario, state string, value *resu
 	return nil
 }
 
-func (w *worker) web(s Scenario, state string, value *result) error {
+func (w *worker) web(run context.Context, data string, s Scenario, state string, value *result) error {
 	viewport := w.job.Config.Viewports[s.Viewport]
 	if s.Viewport != "" && (viewport.Width == 0 || viewport.Height == 0) {
 		return fmt.Errorf("unknown viewport %q", s.Viewport)
@@ -430,21 +465,58 @@ func (w *worker) web(s Scenario, state string, value *result) error {
 		return err
 	}
 	if err := w.step(page, Step{Action: "goto", Target: s.Route, ExpectedStatuses: s.ExpectedStatuses}); err != nil {
-		return err
+		return stageError("navigation", err)
 	}
-	for _, step := range s.Steps {
-		if step.Action == "shot" {
-			if err := w.shot(page, step.Title, step.Target, value); err != nil {
-				return err
+	for i, step := range s.Steps {
+		var err error
+		switch step.Action {
+		case "shot":
+			err = w.shot(page, step.Title, step.Target, value)
+		case "fixture":
+			err = w.runFixture(run, data, s, step)
+		default:
+			err = w.step(page, step)
+		}
+		if err != nil {
+			if step.Action == "wait" && causeHint(err.Error()) == "timed out" {
+				w.captureFailure(page)
 			}
-		} else if err := w.step(page, step); err != nil {
-			return err
+			return stageError(fmt.Sprintf("step %d (%s)", i+1, step.Action), err)
 		}
 	}
 	if len(value.Shots) == 0 {
 		return w.shot(page, s.Title, "", value)
 	}
 	return nil
+}
+
+// A synthetic event can change the app while the original page stays open.
+// The command has no browser handle. Its output is never screenshot evidence.
+func (w *worker) runFixture(ctx context.Context, data string, s Scenario, step Step) error {
+	if s.Kind != "web" || !s.Writes || !isolatedCapture(w.job.Config, w.job.Local) {
+		return errors.New("fixture steps require an isolated, write-enabled web scenario")
+	}
+	cmd, err := w.newCommand(ctx, data, Command{Args: step.Args})
+	if err != nil {
+		return err
+	}
+	output, err := runScenarioCommand(cmd)
+	return commandFailure("fixture", output, err)
+}
+
+// One temporary, masked preview per side. Never attach it to the scenario,
+// compare it for determinism, or publish it as evidence.
+func (w *worker) captureFailure(page pw.Page) {
+	if w.diagnostic != nil || !isolatedCapture(w.job.Config, w.job.Local) || w.localPagePath(page.URL()) == "" {
+		return
+	}
+	preview := *w
+	preview.job.Config.WebFonts = nil
+	preview.job.Config.Masks = append([]string{"input", "textarea", "[contenteditable]"}, w.job.Config.Masks...)
+	var r result
+	if preview.shot(page, "", "", &r) == nil && len(r.Shots[0].PNG) <= 8<<20 {
+		w.diagnostic = r.Shots[0].PNG
+	}
 }
 
 func (w *worker) shot(page pw.Page, title, target string, value *result) error {
@@ -620,27 +692,30 @@ func (w *worker) start(ctx context.Context, data string) (*runningApp, error) {
 		return nil, err
 	}
 	app := &runningApp{w, cmd, data, make(chan error, 1)}
-	go func() { app.done <- cmd.Wait() }()
+	go func() {
+		defer close(app.done)
+		app.done <- cmd.Wait()
+	}()
 	ready := w.job.Config.Ready
 	if ready == "" {
 		ready = "/"
 	}
 	address, err := w.route(ready)
 	if err != nil {
-		app.stop()
-		return nil, err
+		return nil, errors.Join(err, app.stop())
 	}
 	probe, stop := context.WithTimeout(ctx, 20*time.Second)
 	defer stop()
 	for {
 		select {
 		case err := <-app.done:
-			app.stop()
 			diagnostic, _ := os.ReadFile(log.Name())
-			return nil, fmt.Errorf("app exited before readiness: %v %s", err, redactText(string(diagnostic), w.job.Config))
+			if err == nil {
+				err = errors.New("exited without serving the app")
+			}
+			return nil, errors.Join(fmt.Errorf("app exited before readiness: %w %s", err, redactText(string(diagnostic), w.job.Config)), app.stop())
 		case <-probe.Done():
-			app.stop()
-			return nil, fmt.Errorf("app did not respond at %s: %w", ready, probe.Err())
+			return nil, errors.Join(fmt.Errorf("app did not respond at %s: %w", ready, probe.Err()), app.stop())
 		case <-time.After(90 * time.Millisecond):
 			req, err := http.NewRequestWithContext(probe, http.MethodGet, address, nil)
 			if err != nil {
@@ -658,17 +733,23 @@ func (w *worker) start(ctx context.Context, data string) (*runningApp, error) {
 	}
 }
 
-func (a *runningApp) stop() {
+func (a *runningApp) stop() error {
+	var stopErr error
 	if len(a.w.job.Config.Stop.Args) > 0 || len(a.w.job.Config.Stop.OS) > 0 {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		_, _ = a.w.command(ctx, a.data, a.w.job.Config.Stop)
+		output, err := a.w.command(ctx, a.data, a.w.job.Config.Stop)
+		stopErr = commandFailure("cleanup", output, err)
 		cancel()
 	}
 	_ = stopProcess(a.cmd)
 	select {
 	case <-a.done:
 	case <-time.After(300 * time.Millisecond):
+		if stopErr == nil {
+			stopErr = stageError("cleanup", errors.New("app did not stop in time"))
+		}
 	}
+	return stopErr
 }
 
 func (w *worker) newCommand(ctx context.Context, data string, spec Command) (*exec.Cmd, error) {
@@ -688,14 +769,30 @@ func (w *worker) newCommand(ctx context.Context, data string, spec Command) (*ex
 	return cmd, nil
 }
 
-func (w *worker) command(ctx context.Context, data string, spec Command) (string, error) {
+func (w *worker) command(ctx context.Context, data string, spec Command, env ...string) (string, error) {
 	cmd, err := w.newCommand(ctx, data, spec)
 	if err != nil {
 		return "", err
 	}
+	cmd.Env = append(cmd.Env, env...)
+	return runLogged(cmd)
+}
+
+// A scenario can start its own local server. The command can exit while that
+// server still holds the port needed for the next attempt in this worker.
+// Leave checkout, setup and managed start/stop lifetimes alone.
+func runScenarioCommand(cmd *exec.Cmd) (string, error) {
+	output, err := runLogged(cmd)
+	if cleanup := stopProcess(cmd); cleanup != nil && !errors.Is(cleanup, os.ErrProcessDone) {
+		return output, errors.Join(err, stageError("cleanup", cleanup))
+	}
+	return output, err
+}
+
+func runLogged(cmd *exec.Cmd) (string, error) {
 	var output limitedLog
 	cmd.Stdout, cmd.Stderr = &output, &output
-	err = cmd.Run()
+	err := cmd.Run()
 	return output.String(), err
 }
 

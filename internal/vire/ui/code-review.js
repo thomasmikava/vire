@@ -146,11 +146,11 @@ async function loadCodeIndex(index) {
   renderReviewUpdate();
 }
 
-function changedFilesButton(mobile) {
+function changedFilesButton() {
   const count = codeIndex?.files?.length;
   return btn([icon("api", 18, 1.65), "Changed files", count !== undefined && el("span", { class: "nav-count mono" }, String(count))],
-    () => openCodePage("all"), { class: mobile ? "btn changed-files-mobile" : "row changed-files-row",
-      "aria-current": S.code === "all" ? "page" : null, "data-focus": mobile ? "code:mobile" : "code:branch" });
+    () => openCodePage("all"), { class: "row changed-files-row",
+      "aria-current": S.code === "all" ? "page" : null, "data-focus": "code:branch" });
 }
 
 function fileViewStatus(file) {
@@ -228,9 +228,10 @@ function itemCodeFiles(card) {
 function itemCodeButton(card) {
   if (staticReview) return null;
   const count = itemCodeFiles(card).length;
-  return count ? btn([icon("api", 16, 1.75), "View code (" + count + (count === 1 ? " file)" : " files)")],
+  const label = "View code (" + count + (count === 1 ? " file)" : " files)");
+  return count ? btn([icon("api", 16, 1.75), el("span", { class: "tool-label" }, label)],
     event => openItemCodeModal(event.currentTarget, card.id),
-    { class: "btn view-code", "aria-haspopup": "dialog", "aria-controls": "item-code-dialog", "data-focus": "code:item" }) : null;
+    { class: "btn view-code", title: label, "aria-haspopup": "dialog", "aria-controls": "item-code-dialog", "data-focus": "code:item" }) : null;
 }
 
 function sourceFileLinks(card) {
@@ -258,9 +259,9 @@ function sourceFileLinks(card) {
   }
   function paint() {
     list.dataset.view = fileView;
-    const folderEvents = !staticReview && codeIndex?.files && (folder => ({
+    const folderEvents = !staticReview && codeIndex?.files ? folder => ({
       "data-focus": "code:source-folder:" + card.id + ":" + folder, ...sourceContextEvents({ folder, files, card, scopeInfo })
-    }));
+    }) : undefined;
     fill(list, fileView === "tree" ? fileTreeRows(files, fileRow, folders, { folderEvents }) : files.map(file => fileRow(file, file.path)));
   }
   paint();
@@ -372,7 +373,7 @@ window.addEventListener("popstate", () => {
 function openCodePage(scope, file = null, { needsReview = false } = {}) {
   if (!needsReview && S.code === scope && (!file || S.codeFile === file)) return;
   if (!S.code) {
-    codeOrigin = { item: S.view, changes: S.changes, top: $("main").scrollTop, page: window.scrollY, focus: document.activeElement?.dataset.focus };
+    codeOrigin = { item: S.view, top: $("main").scrollTop, page: window.scrollY, focus: document.activeElement?.dataset.focus };
     if (codeIndex?.working && !codeIndex.saved) prepareCodeIndex(codeIndex.base, codeIndex.head, true);
   }
   if (S.code !== scope || needsReview) Object.assign(codePage, { query: "", filesOpen: false });
@@ -392,7 +393,7 @@ function returnFromCodePage() {
 }
 
 function restoreCodeOrigin() {
-  const origin = codeOrigin?.item === S.view && codeOrigin.changes === S.changes ? codeOrigin : null;
+  const origin = codeOrigin?.item === S.view ? codeOrigin : null;
   if (origin) {
     $("main").scrollTop = origin.top;
     window.scrollTo(0, origin.page);
@@ -432,7 +433,7 @@ function renderCodePage(item) {
     S.codeFile = path;
     render("pushState");
   };
-  const backLabel = item ? "Back to item" : S.changes ? "Back to all changes" : "Back to summary";
+  const backLabel = item ? "Back to item" : "Back to summary";
   const back = btn(icon("arrow", 18, 1.8), returnFromCodePage, {
     class: "btn icon code-back", "aria-label": backLabel, ...fileControlTip(backLabel), "data-focus": "code:back"
   });
